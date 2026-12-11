@@ -1,11 +1,15 @@
 # Changelog
 
-## [0.19.0-alpha]
+## [0.20.0-alpha]
 
 ### Added
 
-- `decision.AgeAdsRules.TeenAds` returns the rule for admitted players aged 13 to 15 in the European Economic Area: `DigitalConsentAge` (13 to 16) and `BelowDigitalConsentMode` (`no_consent_only`). It is null outside the European Economic Area.
+- Opt-in Promotions lineup support for App Store and Google Play. A registered scope uses its publishable key, with ETag revalidation and bounded offline retention.
+- Ordered creative prefetch and a 30 MB local cache for verified creatives and the lineup. The More Games shelf displays verified local icons and opens storefront listings.
+- Public lineup, display and store actions, plus a separate counter-consent toggle. The shelf uses no device counters. Visible, clicked and closed card events require analytics consent and use the existing spool.
+- `Supports("promotions_shelf")` detects the SDK capability. Import the More Games Shelf sample for setup and a button handler.
+- Opt-in purchase references. `ShardPilotSdk.FetchPurchaseReference` requests an opaque reference for the installation and delivers it to its callback; the game passes it to its store checkout as Google Play's obfuscated account ID or the App Store's app account token. Verified store purchases can then be attributed without signing the player in. It is off by default (`PurchaseReferenceEnabled`) and requires granted analytics consent.
 
-### Changed
+### Fixed
 
-- Version 1 age and ads rules now require the `teen_ads` member, either null or the closed teen rule. A rules object makes the reply `invalid_response` with no rules if `teen_ads` is missing, has an unsupported age or mode, or comes with a consent window that is not required or a mode other than `consent_window`. Version 0.18.0-alpha rejects every rules object that carries `teen_ads`, so use this version with rules that include it.
+- Analytics events, crash reports and consent records are retried after an HTTP `404` or `421` response that carries no ShardPilot error code. They keep their delivery identifiers and limits.

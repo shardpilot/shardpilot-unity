@@ -24,7 +24,7 @@ requests and their uncompressed retries; request-specific headers cannot replace
 - An owner-scoped reclaim epoch fences stale revision-one captures, preventing a retired withdrawal from becoming a fresh destructive operation after its history is removed. Weak capture metadata follows live canonical frames. A staged initial append that never attempts Write releases its capture; an attempted write requires proof of zero bytes. Ordinary replay retains the epoch, while completing prepared reclamation advances it. Fresh post-reclaim admissions remain possible.
 - Experiment cache fences, emissions, progress, mint fallback and lifecycle matching share the journal owner's confirmed namespace, separately from conservative condemnation. Regressions pair independent case-distinct directories with canonical and confirmed-alias controls. Permitted initialized consumers establish the ordinary cache root before binding; closed gates and flag-off consumers create no directory or journal. Assignment clear serializes its availability check, deletion and corrupt-marker cleanup with sibling publication.
 - When both lifecycle identities remain unbound, a matching configured namespace and tenant scope can revoke the enabled predecessor without I/O or directory creation. This pre-binding match grants no cache or projection authority; independent directories and tenants remain independent.
-- `0.19.0-alpha` is the current release candidate; its changes are recorded under that version in the CHANGELOG. The owner publishes its tag after the version bump merges.
+- `0.20.0-alpha` is the current release candidate; its changes are recorded under that version in the CHANGELOG. The owner publishes its tag after the version bump merges.
 - Before that tag is published, use the local-package flow for this candidate. The public API is unstable before v1.
 - Implemented and tested: app-first event tracking, sessions, bounded async batching over UnityWebRequest, durable offline spools (analytics events AND crash reports) with resend on next launch, bearer auth, consent-first analytics gating, an independent persisted crash-reporting opt-out, sanitized crash capture, and an ETag/If-None-Match remote-config disk cache.
 - `IngestUrl` defaults to `https://ingest.shardpilot.com` and a build that omits it uses that. The IDENTIFIERS and KEYS in the samples below are placeholders: `WorkspaceKey`, `AppKey`, `EnvironmentKey` and `PublishableKey` come from your ShardPilot workspace and resolve to nothing until you supply your own.
@@ -41,21 +41,21 @@ requests and their uncompressed retries; request-specific headers cannot replace
 
 ## Installation
 
-After `v0.19.0-alpha` is published, add it as a UPM git dependency in your project's Packages/manifest.json:
+After `v0.20.0-alpha` is published, add it as a UPM git dependency in your project's Packages/manifest.json:
 
 ```json
 {
   "dependencies": {
-    "com.shardpilot.unity": "https://github.com/shardpilot/shardpilot-unity.git#v0.19.0-alpha"
+    "com.shardpilot.unity": "https://github.com/shardpilot/shardpilot-unity.git#v0.20.0-alpha"
   }
 }
 ```
 
-The snippet targets the `v0.19.0-alpha` release tag. Until it is published, add the package folder through Unity Package Manager's local-package flow. Requires Unity `2022.3` or later.
+The snippet targets the `v0.20.0-alpha` release tag. Until it is published, add the package folder through Unity Package Manager's local-package flow. Requires Unity `2022.3` or later.
 
 ## Quick start
 
-This quickstart uses the `0.19.0-alpha` scope API: `WorkspaceKey`,
+This quickstart uses the `0.20.0-alpha` scope API: `WorkspaceKey`,
 `AppKey` and `EnvironmentKey`. The earlier `v0.11.0-alpha` tag uses `*Id`
 settings; current source has no aliases for those retired property names.
 
@@ -879,7 +879,7 @@ In current source, a positive `Retry-After` on `429` or `5xx` also opens an in-m
 ## Experiments (dark by default)
 
 **Explicit application availability:** this flow was introduced in `0.11.0-alpha`;
-the examples below use the `0.19.0-alpha` scope API. Install its tag after
+the examples below use the `0.20.0-alpha` scope API. Install its tag after
 publication, or use UPM's local-package flow for the candidate. Before enabling it
 against a deployment, the owner must verify the assignment and application
 routes, publishable-key permission, and sealed-fact ingest support.
@@ -1053,6 +1053,35 @@ survive flag-off replacement and credential or URL rotation of the owning spool.
 Without a resolvable cache path, retained work is memory-only and cannot survive process exit.
 Legacy unsigned experiment spool entries are not replayed as sealed facts, and
 an assignment lacking usable serving pins requires a fresh fetch before Apply.
+
+## Promotions
+
+Set `PromotionsEnabled = true`, an HTTPS `AppUrl`, and the publishable key in the SDK configuration. Register a shelf placement and publish a lineup with icon renditions up to 1,024 pixels per edge. The overlay uses Unity's built-in IMGUI and Image Conversion modules and checks the encoded PNG or JPEG dimensions before decoding. `ShardPilotSdk.Supports("promotions_shelf")` detects the SDK capability.
+
+Use `app_store` or `google_play` for the store. On iOS and Android, the SDK refreshes the current lineup on startup and foreground return. Use `RefreshPromotions` with the store and registered placement keys to request a refresh explicitly.
+
+```csharp
+var options = new ShardPilotPromotionOptions
+{
+    PresentationAllowed = canPresentPromotions,
+    Child = isChild,
+    Age = knownAge,
+    Language = preferredLanguage
+};
+
+if (ShardPilotSdk.IsPromotionReady("google_play", "more_games", options))
+{
+    ShardPilotSdk.ShowMoreGamesShelf("google_play", "more_games", options);
+}
+```
+
+Set `PresentationAllowed` from the host's current decision. The shelf displays verified local icons and opens the listing for a card the player selects while it remains eligible in the current lineup and presentation policy. An open shelf closes when its lineup expires or delivery stops. Individual cards disappear at their scheduled end. `GetPromotionLineup` supplies cards for a custom presenter. Report a card when it becomes visible, then use `OpenPromotionStore` for an SDK-managed store action or `ReportPromotionClicked` for a host-managed action. Report dismissal with `ReportPromotionClosed`.
+
+Lineups revalidate at 300 seconds or sooner at the end of a holdout. Offline use respects the lineup's limit. Authorization and scope refusals discard the cached lineup. A response that mixes Campaign shares leaves the last valid lineup in use. The lineup and verified creatives fit within 30 MB on disk.
+
+Use `SetPromotionsCountersConsent` for the host's separate device-counter decision. The shelf counts nothing. For other placements, the SDK keeps counters in memory without a current grant and for children. Granting counter consent mid-session keeps earlier caps in memory through the end of that session. Withdrawing counter consent clears the current scope's saved counters, including interrupted writes. Card events use the existing explicit analytics consent and spool.
+
+The [More Games Shelf sample](Samples~/MoreGamesShelf/README.md) shows the button and asset-readiness flow.
 
 ## Project layout
 

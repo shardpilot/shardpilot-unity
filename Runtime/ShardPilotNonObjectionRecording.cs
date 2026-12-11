@@ -139,8 +139,10 @@ namespace ShardPilot
                                     return;
                                 }
                                 if (status == 401 && provider) { _tokenManager.Invalidate(); lock (_gate) _consentAuthEpoch++; }
-                                var retryable = status == 0 || status == 408 || status == 429 || status >= 500 || (status == 401 && provider);
-                                var code = status == 401 ? "unauthorized" : (status == 408 || status == 429 || status >= 500 ? "transient_" : "http_") + status;
+                                var transient = status == 408 || status == 429 || status >= 500 ||
+                                    ShardPilotUnityWebRequestTransport.IsUntypedRoutingResponse(status, response?.Body);
+                                var retryable = status == 0 || transient || (status == 401 && provider);
+                                var code = status == 401 ? "unauthorized" : (transient ? "transient_" : "http_") + status;
                                 var retryAfter = status == 429 || status >= 500 ? Math.Min(86400, Math.Max(0, response.RetryAfterSeconds)) : 0;
                                 if (!retryable)
                                 {

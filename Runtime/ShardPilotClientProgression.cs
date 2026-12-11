@@ -175,7 +175,8 @@ namespace ShardPilot
         /// <c>not_enqueued</c> when the pipeline refused after those checks
         /// passed — the client closed or the decision changed in the same
         /// instant, or a full queue with no spool (the stats say which).</summary>
-        private bool EnqueueTypedEvent(string eventName, Dictionary<string, object> props, out string error)
+        private bool EnqueueTypedEvent(string eventName, Dictionary<string, object> props, out string error,
+            DateTime occurredAt = default)
         {
             error = null;
             if (_config.Source != ShardPilotSource.Client)
@@ -208,7 +209,7 @@ namespace ShardPilot
             }
 
             string refusal = null;
-            if (EnqueueEvent(new ShardPilotEvent { Name = eventName, Props = props }, refusal: code => refusal = code))
+            if (EnqueueEvent(new ShardPilotEvent { Name = eventName, Props = props, TimestampUtc = occurredAt }, refusal: code => refusal = code))
             {
                 return true;
             }

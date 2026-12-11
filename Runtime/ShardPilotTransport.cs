@@ -131,8 +131,12 @@ namespace ShardPilot
 
         public bool Retryable
         {
-            get { return StatusCode <= 0 || StatusCode == 408 || StatusCode == 429 || StatusCode >= 500; }
+            get { return StatusCode <= 0 || StatusCode == 408 || StatusCode == 429 || StatusCode >= 500 || UntypedRoutingFailure; }
         }
+
+        internal bool UntypedRoutingFailure => IsRoutingStatus(StatusCode) && string.IsNullOrEmpty(ErrorCode);
+
+        internal static bool IsRoutingStatus(long statusCode) => statusCode == 404 || statusCode == 421;
 
         private static string BuildMessage(int statusCode, string errorCode, string detailCodes)
         {
@@ -465,6 +469,12 @@ namespace ShardPilot
             string detailCodes = null;
             ParseErrorEnvelope(body, out errorCode, out detailCodes);
             return new ShardPilotHttpStatusException(statusCode, errorCode, detailCodes, retryAfter);
+        }
+
+        internal static bool IsUntypedRoutingResponse(long statusCode, string body)
+        {
+            return ShardPilotHttpStatusException.IsRoutingStatus(statusCode) &&
+                BuildStatusException((int)statusCode, null, body).UntypedRoutingFailure;
         }
 
         internal static ShardPilotBatchResult ParseBatchResponse(string responseText)

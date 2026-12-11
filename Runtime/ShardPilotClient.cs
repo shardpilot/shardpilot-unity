@@ -3010,6 +3010,7 @@ namespace ShardPilot
         /// </remarks>
         public bool SessionStart(string? sessionId = null, EventProperties? props = null)
         {
+            _promotions?.Selection.StartSession();
             return StartSession(sessionId, props, null, true);
         }
 
@@ -3527,6 +3528,7 @@ namespace ShardPilot
             try
             {
                 SessionEndClaim claim = null;
+                bool promotionsSessionExpired = false;
                 lock (_gate)
                 {
                     var flipsBackgroundState = paused == (_backgroundedAtUtc == default(DateTime));
@@ -3543,6 +3545,8 @@ namespace ShardPilot
                     }
                     else
                     {
+                        if (_promotions != null) promotionsSessionExpired = _sessionPause == null
+                            ? _utcNow() - _backgroundedAtUtc >= _config.SessionTimeout : ExpiredPauseEndLocked(_sessionPause) != default;
                         // Count the closing resume before taking the session's
                         // upper edge. Claim and clear the pause in this same hold.
                         claim = ClaimExpiredSessionLocked();
@@ -3563,6 +3567,8 @@ namespace ShardPilot
                 {
                     EnqueueSessionEnd(claim);
                 }
+                if (promotionsSessionExpired) _promotions?.Selection.StartSession();
+                if (!paused) RefreshDefaultPromotions();
                 if (!paused && AnalyticsAdmissionCurrent())
                 {
                     // Resume also discharges a fresh start owed after consent
@@ -3631,6 +3637,7 @@ namespace ShardPilot
         private static bool IsReservedCustomEventName(string name)
         {
             var canonical = name.StartsWith("app.", StringComparison.Ordinal) ? name.Substring(4) : name;
+            if (ShardPilotPromotionsEvents.Managed(canonical)) return true;
             switch (canonical)
             {
                 case "experiment_exposure":
@@ -3641,6 +3648,8 @@ namespace ShardPilot
                 case "llm_usage":
                 case "support_assistant_feedback":
                 case "ad_impression_revenue":
+                case "promotion_reward_given":
+                case "promotion_install_matched":
                 case "session_started":
                 case "session_ended":
                     return true;
@@ -7897,9 +7906,9 @@ namespace ShardPilot
 
         /// <summary>
         /// Maps a raw crash-ingest HTTP response onto a result. A 2xx is
-        /// success; a transport failure, 429, or 5xx is retryable. An exact
-        /// 400/404 kind_not_enabled refusal is retryable on this crash lane;
-        /// other non-2xx refusals remain permanent.
+        /// success. Transport failures, 408, 429, 5xx, and untyped 404/421
+        /// are retryable. The exact 400/404 kind_not_enabled refusal is also
+        /// retryable on this crash lane.
         /// </summary>
         private static ShardPilotResult ClassifyCrashResponse(ShardPilotHttpResponse response)
         {
@@ -7918,14 +7927,16 @@ namespace ShardPilot
                 return ParseAcceptedCrashResponse(response.Body);
             }
 
-            var errorCode = ShardPilotUnityWebRequestTransport.BuildStatusException(
-                (int)response.StatusCode, null, response.Body).ErrorCode;
+            var statusError = ShardPilotUnityWebRequestTransport.BuildStatusException(
+                (int)response.StatusCode, null, response.Body);
+            var errorCode = statusError.ErrorCode;
             var disabledKind = (response.StatusCode == 400 || response.StatusCode == 404) &&
                 string.Equals(errorCode, "kind_not_enabled", StringComparison.Ordinal);
             // The reserve refuses handled reports only; fatal reports keep their quota.
             var fatalReserve = response.StatusCode == 429 &&
                 string.Equals(errorCode, "crash_monthly_quota_fatal_reserve", StringComparison.Ordinal);
-            var retryable = disabledKind || response.StatusCode == 408 || response.StatusCode == 429 || response.StatusCode >= 500;
+            var retryable = disabledKind || response.StatusCode == 408 || response.StatusCode == 429 ||
+                response.StatusCode >= 500 || statusError.UntypedRoutingFailure;
             var retryAfter = response.RetryAfterSeconds > 0
                 ? TimeSpan.FromSeconds(response.RetryAfterSeconds)
                 : TimeSpan.Zero;
@@ -12844,8 +12855,8 @@ namespace ShardPilot
         /// - 2xx acknowledges: prune, clear the deferral and backoff, chain
         ///   the next retained receipt (one healthy dispatch point drains
         ///   the whole trail).
-        /// - Retryable — transport unreachable (0), 408, 429, any 5xx, and 401
-        ///   ONLY in Mode B (a fresh JWT can be minted; the cached one is
+        /// - Retryable — transport unreachable (0), 408, 429, any 5xx, untyped
+        ///   404/421, and 401 ONLY in Mode B (a fresh JWT can be minted; the cached one is
         ///   invalidated): the receipt stays AT THE HEAD. A server
         ///   Retry-After (whole seconds) defers the CONSENT plane on 429 AND
         ///   5xx; without one, jittered exponential backoff (first retry
@@ -12986,7 +12997,8 @@ namespace ShardPilot
             // neither retry nor invalidate the token another receipt is
             // about to ride.
             var healable401 = status == 401 && _tokenManager != null && !usedPublishableKey;
-            var retryable = status == 0 || status == 408 || status == 429 || (status >= 500 && status <= 599) || healable401;
+            var retryable = status == 0 || status == 408 || status == 429 || (status >= 500 && status <= 599) ||
+                healable401 || ShardPilotUnityWebRequestTransport.IsUntypedRoutingResponse(status, response?.Body);
             _stats.RecordConsentFailed(ShardPilotDiagnostics.Redact(_config, code, requestBearer));
             if (healable401)
             {

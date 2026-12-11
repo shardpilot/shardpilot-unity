@@ -68,7 +68,7 @@ namespace ShardPilot
             return true;
         }
 
-        private static bool IsLocale(string locale)
+        internal static bool IsLocale(string locale)
         {
             if (locale == null || locale.Length > 35) return false;
             // Reject non-ASCII before case folding, whose behavior varies by runtime.

@@ -12,7 +12,7 @@ using UnityEngine;
 
 namespace ShardPilot
 {
-    public static class ShardPilotSdk
+    public static partial class ShardPilotSdk
     {
         /// <summary>Prepares one strict consent-screen decision without initializing the SDK.</summary>
         public static void PrepareConsentPolicy(ShardPilotConsentPolicyContext context, Action<ShardPilotConsentPolicyDecision> callback)
@@ -118,6 +118,7 @@ namespace ShardPilot
         ///   the SDK neither stores nor applies them.
         /// - <c>analytics_non_objection</c>: a current recorded ACK admits ordinary analytics
         ///   in process while consent stays Unknown; special consumers require a grant.
+        /// - <c>promotions_shelf</c>: supports the opt-in More Games shelf and local lineup API.
         /// </summary>
         public static bool Supports(string? capability)
         {
@@ -139,6 +140,7 @@ namespace ShardPilot
                 // server-side.
                 case "event_schema_version":
                 case "experiments_assignment":
+                case "promotions_shelf":
                     return true;
                 default:
                     return false;
@@ -218,6 +220,7 @@ namespace ShardPilot
                     {
                         if (!succeeded) { _crashHooks?.Dispose(); _crashHooks = null; _remoteConfig = null; }
                         client?.EndStartup(succeeded);
+                        if (succeeded) client?.RefreshDefaultPromotions();
                     }
                 }
             }
@@ -358,6 +361,7 @@ namespace ShardPilot
                 previous.CloseAsync(ReplacedClientCloseTimeout);
             }
 
+            client.RefreshDefaultPromotions();
             return client;
         }
 
@@ -513,6 +517,31 @@ namespace ShardPilot
             }
 
             return remoteConfig.FetchRemoteConfig(callback);
+        }
+
+        /// <summary>
+        /// Requests the purchase reference for this installation: an opaque
+        /// lowercase UUID to pass unchanged to the store checkout, as Google
+        /// Play's obfuscated account ID or the App Store's app account token.
+        /// Requires <see cref="ShardPilotConfig.PurchaseReferenceEnabled"/> and
+        /// granted analytics consent; without consent nothing is sent and the
+        /// callback reports <c>consent_required</c>. Returns false when no
+        /// request starts; before Initialize no callback runs. See
+        /// <see cref="ShardPilotClient.FetchPurchaseReference"/>.
+        /// </summary>
+        public static bool FetchPurchaseReference(Action<ShardPilotPurchaseReferenceResult>? callback)
+        {
+            var client = Client;
+            return client != null && client.FetchPurchaseReference(callback);
+        }
+
+        /// <summary>
+        /// The purchase reference last issued while consent stays granted, or
+        /// null. Memory only; never touches the network.
+        /// </summary>
+        public static string? PurchaseReference
+        {
+            get { return Client?.PurchaseReference; }
         }
 
         /// <summary>

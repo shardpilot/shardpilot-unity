@@ -112,7 +112,8 @@ namespace ShardPilot
         private static bool GrantOnlyAnalytics(string name)
         {
             if (name.StartsWith("app.", StringComparison.Ordinal)) name = name.Substring(4);
-            return name == AdImpressionRevenueEventName || name == "experiment_exposure" || name == "experiment_outcome";
+            return name == AdImpressionRevenueEventName || name == "experiment_exposure" || name == "experiment_outcome" ||
+                ShardPilotPromotionsEvents.Managed(name);
         }
         private bool TypedAnalyticsAdmittedLocked(string name) => AnalyticsAdmittedLocked &&
             (_consentState == ShardPilotConsentState.Granted || !GrantOnlyAnalytics(name));

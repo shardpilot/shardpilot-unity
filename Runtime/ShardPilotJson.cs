@@ -262,9 +262,9 @@ namespace ShardPilot
 
             // Analytics always uses a canonical value, including the fallback.
             // Fresh crash writers share this platform vocabulary.
-            writer.OptionalProperty(
-                "platform",
-                ShardPilotEnvelopePlatform.Normalize(FirstNonEmpty(ev.Platform, config.Platform)));
+            var platform = ShardPilotEnvelopePlatform.Normalize(FirstNonEmpty(ev.Platform, config.Platform));
+            if (!ShardPilotPromotionsEvents.Managed(ev.Name) || platform == "ios" || platform == "android")
+                writer.OptionalProperty("platform", platform);
             writer.OptionalProperty("os_name", ev.OSName);
             writer.OptionalProperty("os_version", ev.OSVersion);
             writer.OptionalProperty("device_model", ev.DeviceModel);

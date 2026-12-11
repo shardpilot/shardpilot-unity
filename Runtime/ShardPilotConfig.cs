@@ -149,6 +149,18 @@ namespace ShardPilot
         /// <summary>Enables explicit remote-config fetches; AppUrl is only the address.</summary>
         public bool RemoteConfigEnabled { get; set; }
 
+        /// <summary>Enables explicit Promotions lineup requests. Defaults to false.</summary>
+        public bool PromotionsEnabled { get; set; }
+
+        /// <summary>
+        /// Enables <see cref="ShardPilotSdk.FetchPurchaseReference"/>: an opaque
+        /// reference issued for this installation, which the game passes to its
+        /// store checkout so a verified store purchase can be attributed without
+        /// signing the player in. Requires a publishable key and granted
+        /// analytics consent. Defaults to false.
+        /// </summary>
+        public bool PurchaseReferenceEnabled { get; set; }
+
         /// <summary>Installs automatic crash hooks during initialization.</summary>
         public bool CrashHooksEnabled { get; set; } = true;
 
@@ -548,6 +560,10 @@ namespace ShardPilot
             var remoteConfigEnabled = clone.RemoteConfigEnabled;
             if (remoteConfigEnabled && !appConfigured)
                 throw new ShardPilotConfigException("remote config requires AppUrl");
+            if (clone.PromotionsEnabled && (!appConfigured ||
+                !clone.AppUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ||
+                !ShardPilotPromotionsLineupWire.IsBearer(clone.PublishableKey)))
+                throw new ShardPilotConfigException("Promotions requires an HTTPS AppUrl and publishable key");
 
             // Experiments are dark by default. The
             // assignment endpoint lives on the same host as
