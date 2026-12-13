@@ -11082,6 +11082,8 @@ namespace ShardPilot
         private bool IsConsentReceiptParked(ShardPilotConsentOutboxEntry entry)
         {
             if (entry.IsNonObjection) return true;
+            if (entry.GrantRetryTicks > 0 && (entry.Superseded || entry.ActorIdentifier != _config.AnonymousId ||
+                !ConsentReceiptUsesPublishableKey(entry))) return true;
             if (!_consentOutbox.OwnScope.Matches(entry))
             {
                 return true;
@@ -11146,6 +11148,30 @@ namespace ShardPilot
                 string.IsNullOrEmpty(_config.UserId) &&
                 string.Equals(entry.ActorIdentifier, _config.AnonymousId, StringComparison.Ordinal);
             return !currentAnonGrantMostVouchedByToken;
+        }
+
+        // Deferral skips dispatch only. Identity parking also affects the restored
+        // decision, so a deadline must never be treated as an identity mismatch.
+        private bool SkipConsentForThisStart(ShardPilotConsentOutboxEntry entry)
+        {
+            return IsConsentReceiptParked(entry) || (entry.GrantRetryTicks > 0 &&
+                (entry.HoldGrantUntilRestart || !IsCurrentGrantForRetry(entry)));
+        }
+
+        private bool SkipConsentDispatch(ShardPilotConsentOutboxEntry entry)
+        {
+            return SkipConsentForThisStart(entry) || entry.GrantRetryTicks > DateTime.UtcNow.Ticks;
+        }
+
+        // The matching receipt must settle before a withheld grant can become
+        // observable. This permits its delivery only, never analytics admission.
+        private bool IsCurrentGrantForRetry(ShardPilotConsentOutboxEntry entry)
+        {
+            return _consentState == ShardPilotConsentState.Granted ||
+                (_consentState == ShardPilotConsentState.Unknown && _withheldGrantMarkerArmed &&
+                 _withheldGrantMarkerReceiptDurable && !ConsentEvidenceUnjudgeableLocked() &&
+                 _withheldGrantStateKey == entry.IdempotencyKey &&
+                 _withheldGrantDecidedAt == entry.DecidedAt && _withheldGrantDecisionSeq == entry.DecisionSeq);
         }
 
         /// <summary>
@@ -11346,7 +11372,7 @@ namespace ShardPilot
                 // receipts is never dispatch-due — parked receipts wait for
                 // a credential context, not a worker pass.
                 dispatchable = _consentInFlightKey == null &&
-                               _consentOutbox.OwnScope.FirstDispatchableEntry(IsConsentReceiptParked) != null &&
+                               _consentOutbox.OwnScope.FirstDispatchableEntry(SkipConsentDispatch) != null &&
                                DateTime.UtcNow >= _consentRetryNotBefore &&
                                (!workerCadence || DateTime.UtcNow >= _consentTokenRetryWakeAt);
             }
@@ -11375,7 +11401,7 @@ namespace ShardPilot
                 // peek and the claim (a settle pruning the old head, a cap
                 // eviction) can never pair a receipt with the other class's
                 // credential.
-                var peekedHead = _consentOutbox.OwnScope.FirstDispatchableEntry(IsConsentReceiptParked);
+                var peekedHead = _consentOutbox.OwnScope.FirstDispatchableEntry(SkipConsentDispatch);
                 if (peekedHead == null)
                 {
                     return;
@@ -11448,9 +11474,7 @@ namespace ShardPilot
         /// waits this handoff out (a local enqueue wait, never a network
         /// wait) before reading the grant-receipt gate predicate. At most ONE receipt
         /// is in flight; delivery is strictly serial in decision order.
-        /// Mode-agnostic (defold-canonical D2): a Mode-A grant dispatches
-        /// under the publishable sp_ key and takes the server's terminal 403
-        /// (denials-only for publishable keys) as a terminal drop.
+        /// A grant deferred until restart lets later decisions go first.
         /// </summary>
         private void DispatchConsentOutboxHead(string bearer, long authEpochAtResolve, bool bearerIsPublishableKey)
         {
@@ -11518,7 +11542,7 @@ namespace ShardPilot
                     // The serial trail head is the first DISPATCHABLE
                     // (non-parked) receipt — parked verified-keyed entries
                     // are skipped, preserving per-actor decision order.
-                    head = _consentOutbox.OwnScope.FirstDispatchableEntry(IsConsentReceiptParked);
+                    head = _consentOutbox.OwnScope.FirstDispatchableEntry(SkipConsentDispatch);
                     if (head == null)
                     {
                         return;
@@ -11571,7 +11595,8 @@ namespace ShardPilot
                     Url = _consentEndpoint,
                     Bearer = bearer,
                     ContentType = "application/json",
-                    Body = entry.BuildWireBody(_config.ConsentKindEmissionEnabled),
+                    Body = entry.BuildWireBody(entry.GrantRetryTicks > 0
+                        ? entry.GrantEmittedKind : _config.ConsentKindEmissionEnabled),
                     Timeout = _config.HttpTimeout
                 };
 
@@ -12864,13 +12889,9 @@ namespace ShardPilot
         ///   deferral clamps at 24h. A 401 is an auth problem and is never
         ///   deferred. This deferral state is INDEPENDENT of the events
         ///   plane's publish backoff.
-        /// - Terminal — every other outcome, including any other 4xx and a
-        ///   Mode-A 401/403 (the static key can never change; a Mode-A
-        ///   grant's 403 consent_grant_requires_verified_credential is the
-        ///   server's documented answer): the receipt is DROPPED (pruned +
-        ///   diagnosed) so receipts queued behind it still deliver, and the
-        ///   next is chained. Never pin a 2xx for Mode-A grants against the
-        ///   real server (spec D4).
+        /// - Deferred until restart: the current anonymous grant when the
+        ///   server specifically refuses publishable-key grants.
+        /// - Terminal: drop other refusals so later decisions can proceed.
         /// </summary>
         private void OnConsentReceiptResponse(
             ShardPilotConsentOutboxEntry entry, ShardPilotHttpResponse response, bool usedPublishableKey, string requestBearer)
@@ -13000,6 +13021,31 @@ namespace ShardPilot
             var retryable = status == 0 || status == 408 || status == 429 || (status >= 500 && status <= 599) ||
                 healable401 || ShardPilotUnityWebRequestTransport.IsUntypedRoutingResponse(status, response?.Body);
             _stats.RecordConsentFailed(ShardPilotDiagnostics.Redact(_config, code, requestBearer));
+            if (status == 403 && usedPublishableKey && entry.AnalyticsGranted &&
+                entry.Kind == ShardPilotConsentOutbox.KindAnon && entry.ActorIdentifier == _config.AnonymousId &&
+                IsAnonymousGrantRefusal(response.Body))
+            {
+                bool deferred;
+                lock (_gate)
+                {
+                    deferred = IsCurrentGrantForRetry(entry) &&
+                        _consentInFlightKey == entry.IdempotencyKey &&
+                        _consentOutbox.OwnScope.DeferCurrentGrant(entry,
+                            entry.GrantRetryTicks > 0 ? entry.GrantEmittedKind : _config.ConsentKindEmissionEnabled,
+                            response.RetryAfterSeconds, _consentBackoffJitter.NextDouble());
+                    if (deferred)
+                    {
+                        ClearConsentInFlightLocked(entry);
+                        _consentBackoffAttempt = 0;
+                    }
+                }
+                if (deferred)
+                {
+                    PersistConsentOutbox();
+                    MaybeKickConsentOutbox(workerCadence: false);
+                    return;
+                }
+            }
             if (healable401)
             {
                 // A Mode-B JWT rejected by the consent endpoint is stale:
@@ -13102,7 +13148,7 @@ namespace ShardPilot
                     _consentTokenRetryWakeAt = DateTime.MinValue;
 
                     // A withheld grant whose receipt takes a TERMINAL drop
-                    // (e.g. the Mode-A 403) still completes the observable
+                    // (e.g. an untyped 403) still completes the observable
                     // grant persist: the drop is a DELIVERY outcome, not a
                     // decision change — the un-withheld path persists the grant
                     // before the dispatch outcome is even known, and this path
@@ -13146,6 +13192,19 @@ namespace ShardPilot
         /// max_publish_defer_seconds applied to the consent plane).
         /// </summary>
         private static readonly TimeSpan MaxConsentDeferral = TimeSpan.FromHours(24);
+
+        private static bool IsAnonymousGrantRefusal(string body)
+        {
+            // The diagnostic status parser flattens details. Here a duplicate
+            // key or a second reason must not turn a refusal into a retry.
+            return ShardPilotJsonParser.TryParseUniqueObject(body, out var root, out _) &&
+                root.TryGetValue("error", out var error) && error is Dictionary<string, object> envelope &&
+                envelope.TryGetValue("code", out var code) && code as string == "forbidden" &&
+                envelope.TryGetValue("details", out var details) && details is List<object> reasons &&
+                reasons.Count == 1 && reasons[0] is Dictionary<string, object> reason &&
+                reason.TryGetValue("field", out var field) && field as string == "categories" &&
+                reason.TryGetValue("code", out var detail) && detail as string == "consent_grant_requires_verified_credential";
+        }
 
         /// <summary>Caller must hold <c>_gate</c>.</summary>
         private TimeSpan NextConsentBackoffWaitLocked()
@@ -13201,16 +13260,18 @@ namespace ShardPilot
             }
 
             DateTime deadline;
-            bool headWaiting;
             lock (_gate)
             {
-                // Parked receipts wait for a credential context, not a
-                // worker cadence: an all-parked outbox caps nothing.
-                headWaiting = _consentInFlightKey == null &&
-                              _consentOutbox.OwnScope.FirstDispatchableEntry(IsConsentReceiptParked) != null;
+                if (_consentInFlightKey != null) return wait;
+                // Keep an immediately dispatchable denial ahead of a waiting grant.
+                // Otherwise wake for the first receipt eligible later this start.
+                var head = _consentOutbox.OwnScope.FirstDispatchableEntry(SkipConsentDispatch) ??
+                           _consentOutbox.OwnScope.FirstDispatchableEntry(SkipConsentForThisStart);
+                if (head == null) return wait;
                 deadline = _consentRetryNotBefore;
-                // The LATER of the two, because the worker's dispatch predicate
-                // requires BOTH to have elapsed. Waking
+                if (head.GrantRetryTicks > deadline.Ticks)
+                    deadline = new DateTime(head.GrantRetryTicks, DateTimeKind.Utc);
+                // The worker must wait for all applicable deadlines. Waking
                 // at the earlier one only to stand down again would spin the
                 // 250ms floor four times a second until the later one came due —
                 // a retryable HTTP deferral followed by token_unavailable, or the
@@ -13224,7 +13285,7 @@ namespace ShardPilot
                 }
             }
 
-            if (!headWaiting || deadline == DateTime.MinValue)
+            if (deadline == DateTime.MinValue)
             {
                 return wait;
             }

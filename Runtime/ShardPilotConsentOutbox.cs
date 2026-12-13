@@ -71,10 +71,16 @@ namespace ShardPilot
         /// a NEWER vouched decision wrote must not be wiped on every launch
         /// just because an older unvouchable grant receipt is still parked
         /// beside it. Stamped durably in the same decision that supersedes;
-        /// delivery semantics are unaffected — a superseded receipt still
-        /// dispatches (or stays parked) exactly as before.
+        /// a deferred anonymous grant can no longer retry after this stamp.
         /// </summary>
         public bool Superseded;
+
+        // A credential-policy refusal belongs to this grant alone. The current
+        // client yields until restart, then the persisted deadline applies.
+        internal bool HoldGrantUntilRestart;
+        internal long GrantRetryTicks;
+        internal int GrantRetryAttempt;
+        internal bool GrantEmittedKind;
 
         // A validated receipt recovered beside damaged content stays retained
         // even if a later valid rewrite would normally apply identity cleanup.
@@ -393,6 +399,28 @@ namespace ShardPilot
             internal void RemoveFromMirror(string key)
             {
                 lock (_owner._lock) { _owner.RemoveFromMirror(FindByKey(key)); }
+            }
+
+            internal bool DeferCurrentGrant(ShardPilotConsentOutboxEntry receipt, bool emitKind,
+                int retryAfter, double jitter)
+            {
+                lock (_owner._lock)
+                {
+                    if (!_owner.HasDurableBackend || receipt.Superseded || receipt.RetainedFromCorruption)
+                        return false;
+                    // A newer decision may have arrived while the request was in flight.
+                    var latest = _owner._entries.FindLast(item => Matches(item) && !item.IsNonObjection);
+                    if (!ReferenceEquals(latest, receipt)) return false;
+
+                    var seconds = Math.Min(3600, 60 * (1 << receipt.GrantRetryAttempt) * (1 + jitter));
+                    seconds = Math.Max(seconds, Math.Min(86400, retryAfter));
+                    receipt.GrantRetryTicks = DateTime.UtcNow.AddSeconds(seconds).Ticks;
+                    receipt.GrantRetryAttempt = Math.Min(6, receipt.GrantRetryAttempt + 1);
+                    receipt.GrantEmittedKind = emitKind;
+                    receipt.HoldGrantUntilRestart = true;
+                    _owner._dirty = true;
+                    return true;
+                }
             }
 
             internal ShardPilotConsentOutboxEntry FirstDispatchableEntry(Func<ShardPilotConsentOutboxEntry, bool> parked)
@@ -2011,6 +2039,18 @@ namespace ShardPilot
             object superseded;
             entry.Superseded = value.TryGetValue("superseded", out superseded) &&
                                superseded is bool && (bool)superseded;
+            if (value.TryGetValue("grant_retry_ticks", out var ticks))
+            {
+                if (!entry.AnalyticsGranted || entry.IsNonObjection || entry.Kind != KindAnon ||
+                    !(ticks is long deadline) || deadline <= 0 || deadline > DateTime.MaxValue.Ticks ||
+                    !value.TryGetValue("grant_retry_attempt", out var count) || !(count is long attempt) ||
+                    attempt < 1 || attempt > 6 ||
+                    !value.TryGetValue("grant_emitted_kind", out var kind) || !(kind is bool emitted))
+                    return null;
+                entry.GrantRetryTicks = deadline;
+                entry.GrantRetryAttempt = (int)attempt;
+                entry.GrantEmittedKind = emitted;
+            }
 
             // Retention-only decision seq (never on the wire): lenient with
             // the strict double bounds — absent/non-numeric/out-of-range
@@ -2257,6 +2297,12 @@ namespace ShardPilot
                     builder.Append(",\"superseded\":true");
                 }
 
+                if (entry.GrantRetryTicks > 0)
+                {
+                    builder.Append(",\"grant_retry_ticks\":").Append(entry.GrantRetryTicks.ToString(CultureInfo.InvariantCulture));
+                    builder.Append(",\"grant_retry_attempt\":").Append(entry.GrantRetryAttempt.ToString(CultureInfo.InvariantCulture));
+                    builder.Append(",\"grant_emitted_kind\":").Append(entry.GrantEmittedKind ? "true" : "false");
+                }
                 if (entry.DecisionSeq > 0)
                 {
                     // Retention-only decision seq — the receipt's half of

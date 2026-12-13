@@ -46,23 +46,23 @@ native code) is not captured. The public API is unstable before v1. See
 
 ## Install
 
-After `v0.20.0-alpha` is published, add the package as a UPM git dependency in the project's
+After `v0.20.1-alpha` is published, add the package as a UPM git dependency in the project's
 Packages/manifest.json:
 
 ```json
 {
   "dependencies": {
-    "com.shardpilot.unity": "https://github.com/shardpilot/shardpilot-unity.git#v0.20.0-alpha"
+    "com.shardpilot.unity": "https://github.com/shardpilot/shardpilot-unity.git#v0.20.1-alpha"
   }
 }
 ```
 
 - Package name: `com.shardpilot.unity`. Requires Unity `2022.3` or later.
 - The `#v…` URL fragment pins the release tag; the owner creates release tags.
-  The candidate version is `0.20.0-alpha`; use a local package until its tag is published.
+  The candidate version is `0.20.1-alpha`; use a local package until its tag is published.
   CI matches this pin to `package.json`, not to the contents or existence of
   a tag. **`v0.11.0-alpha` includes the explicit application/sealed-fact
-  flow.** Unmarked API references below describe `0.20.0-alpha`.
+  flow.** Unmarked API references below describe `0.20.1-alpha`.
   Consent-policy preparation is **preview**: every reply returns the local
   strict fallback with `PlanUsed = false`; received policies are not adopted.
 - For local development, add the package folder through Unity Package
@@ -170,7 +170,7 @@ your normal secret-delivery path and keep placeholders in the repo.
 
 ## Initialize
 
-The following examples use the `0.20.0-alpha` scope API:
+The following examples use the `0.20.1-alpha` scope API:
 `WorkspaceKey`, `AppKey`, `EnvironmentKey`. Use a local package until its
 tag is published. The earlier `v0.11.0-alpha` tag uses
 `*Id` settings; the new source does not retain them as aliases.
@@ -332,15 +332,14 @@ them around the gate.
   that dies or stays offline before delivery still ships the receipt on a
   later launch. (Pre-v0.7 they were fire-and-forget and a lost receipt was
   really lost — do not carry that assumption into a v0.7 integration.)
-- **Server-side consent is a separate ledger.** A publishable (Mode A) key
-  can record **denials only** — the service rejects a grant receipt posted
-  with it. Grants are recorded server-side through a consent-write-capable
-  backend credential (Mode-B path or your backend). So on a
-  strict-consent-enforcing workspace, `SetConsent(true)` on the device
-  may re-open the LOCAL pipeline after an ordinary denial and a completed
-  purge, but the server keeps suppressing that actor's
-  events until a grant lands from your backend. If accepted events never
-  appear in ShardPilot, check this first.
+- **Server consent.** When the server permits anonymous grants, a publishable
+  key can record the decision for the installation's own anonymous ID. For
+  missing events, check the server receipt for the same actor and scope.
+  With persistent storage, the SDK can retry the original grant on a later
+  start if the server temporarily requires verified credentials. A newer
+  denial takes priority. See the receipt rules in the README
+  for the exact refusal and backoff. A receipt discarded by an earlier
+  version requires a fresh explicit decision.
 - **Forced-minor consent exists since `v0.7.0-alpha`.** Record it with
   `ShardPilotSdk.SetConsent(ShardPilotConsentDecision.DeniedForcedMinor)` — or
   the `(decision, out string error)` overload for the refusal reason.
@@ -839,4 +838,4 @@ integration code:
   band forcing decision; see the consent section for how it gates.
 - **WebGL**: no spools (in-memory only), and the worker runs as a
   frame-ticked coroutine.
-- **Release pin**: this guide targets `v0.20.0-alpha`, including request compression. Use a local package until that tag is published.
+- **Release pin**: this guide targets `v0.20.1-alpha`, including request compression. Use a local package until that tag is published.
