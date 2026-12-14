@@ -75,8 +75,8 @@ namespace ShardPilot
         /// </summary>
         public bool Superseded;
 
-        // A credential-policy refusal belongs to this grant alone. The current
-        // client yields until restart, then the persisted deadline applies.
+        // The deadline belongs to this grant alone. An explicit credential
+        // policy refusal also requires a new start before another attempt.
         internal bool HoldGrantUntilRestart;
         internal long GrantRetryTicks;
         internal int GrantRetryAttempt;
@@ -402,11 +402,11 @@ namespace ShardPilot
             }
 
             internal bool DeferCurrentGrant(ShardPilotConsentOutboxEntry receipt, bool emitKind,
-                int retryAfter, double jitter)
+                int retryAfter, double jitter, bool holdUntilRestart)
             {
                 lock (_owner._lock)
                 {
-                    if (!_owner.HasDurableBackend || receipt.Superseded || receipt.RetainedFromCorruption)
+                    if (receipt.Superseded || receipt.RetainedFromCorruption)
                         return false;
                     // A newer decision may have arrived while the request was in flight.
                     var latest = _owner._entries.FindLast(item => Matches(item) && !item.IsNonObjection);
@@ -417,8 +417,8 @@ namespace ShardPilot
                     receipt.GrantRetryTicks = DateTime.UtcNow.AddSeconds(seconds).Ticks;
                     receipt.GrantRetryAttempt = Math.Min(6, receipt.GrantRetryAttempt + 1);
                     receipt.GrantEmittedKind = emitKind;
-                    receipt.HoldGrantUntilRestart = true;
-                    _owner._dirty = true;
+                    receipt.HoldGrantUntilRestart = holdUntilRestart;
+                    if (_owner.HasDurableBackend) _owner._dirty = true;
                     return true;
                 }
             }
@@ -1388,7 +1388,12 @@ namespace ShardPilot
                         return true;
                     }
 
-                    // The in-flight head releases the gate ONLY for itself,
+                    // After a credential refusal the server may still be
+                    // suppressing analytics. Keep the batch queued while
+                    // the retry is in flight, even after a restart.
+                    if (_entries[i].GrantRetryTicks > 0) return true;
+
+                    // An ordinary in-flight head releases the gate ONLY for itself,
                     // matched by exact idempotency key — never by position:
                     // with parked receipts retained ahead of the dispatch
                     // head, index 0 is not necessarily the claimed receipt.

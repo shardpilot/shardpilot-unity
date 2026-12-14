@@ -143,7 +143,19 @@ namespace ShardPilot
                 try
                 {
                     Directory.CreateDirectory(_creativeFolder);
-                    var files = new DirectoryInfo(_creativeFolder).EnumerateFiles().Where(item =>
+                    var folder = new DirectoryInfo(_creativeFolder);
+                    // Publish holds FileGate throughout a creative write. Only a previous
+                    // interrupted write can leave a staging file with this exact name.
+                    foreach (var item in folder.EnumerateFiles("*.tmp"))
+                    {
+                        var name = item.Name;
+                        if (name.Length == 64 + 1 + 32 + 4 && name[64] == '.' &&
+                            name.EndsWith(".tmp", StringComparison.Ordinal) &&
+                            ShardPilotPromotionsLineupWire.IsDigest(name.Substring(0, 64)) &&
+                            Guid.TryParseExact(name.Substring(65, 32), "N", out _))
+                            item.Delete();
+                    }
+                    var files = folder.EnumerateFiles().Where(item =>
                         item.Name != digest && ShardPilotPromotionsLineupWire.IsDigest(item.Name))
                         .OrderBy(item => item.LastWriteTimeUtc).ThenBy(item => item.Name, StringComparer.Ordinal).ToArray();
                     var remaining = files.Sum(item => item.Length);

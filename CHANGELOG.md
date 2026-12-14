@@ -1,7 +1,9 @@
 # Changelog
 
-## [0.20.1-alpha]
+## [0.20.2-alpha]
 
 ### Fixed
 
-- With persistent storage, the SDK now retries the original anonymous consent grant on a later start if the server temporarily requires verified credentials. Retries respect backoff and yield to a newer denial.
+- Mode A retries consent receipts after HTTP 401 or 403. Correcting the server configuration lets a pending grant resume analytics without another player decision.
+- Promotions reclaim interrupted creative writes on the next cache update and count only newly required counter rows.
+- A refused analytics session replacement keeps the current Promotions caps. Events that open a new session cannot predate its start.

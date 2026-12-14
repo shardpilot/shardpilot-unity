@@ -527,6 +527,7 @@ namespace ShardPilot
             public bool StartAccepted;
             public object NonObjectionOrigin;
             public bool OriginCaptured;
+            public DateTime StartedAtUtc;
             public DateTime LatestAcceptedTimestampUtc;
             public DateTime AutomaticEndUtc;
 
@@ -916,9 +917,9 @@ namespace ShardPilot
         /// terminally suppressed per-event (<c>suppressed_no_consent</c>),
         /// so the batch publish path dispatches the pending head receipt to
         /// the HTTP sender BEFORE handing the batch to the transport within
-        /// the same flush cycle — sequencing the HANDOFFS only, never the
-        /// acknowledgment (ack-gating was deliberately rejected). On top of
-        /// that, the grant-receipt dispatch gate holds the event-batch leg (distinct
+        /// the same flush cycle. Normally only handoff order matters. After
+        /// a credential refusal the grant also holds batches during its retry
+        /// until settlement. The dispatch gate holds the event-batch leg (distinct
         /// refusal <c>consent_receipt_pending</c>) while any analytics-GRANT
         /// receipt is retained UNDISPATCHED — parked behind a Retry-After or
         /// backoff window, queued behind another receipt (delivery is
@@ -3010,8 +3011,13 @@ namespace ShardPilot
         /// </remarks>
         public bool SessionStart(string? sessionId = null, EventProperties? props = null)
         {
-            _promotions?.Selection.StartSession();
-            return StartSession(sessionId, props, null, true);
+            // Device sessions still roll over when analytics is off. With analytics
+            // active, a refused replacement must preserve the current session's caps.
+            var promotions = _promotions;
+            var deviceOnly = promotions != null && !AnalyticsAdmissionCurrent();
+            var accepted = StartSession(sessionId, props, null, true);
+            if (accepted || deviceOnly) promotions?.Selection.StartSession();
+            return accepted;
         }
 
         private bool StartSession(string sessionId, IDictionary<string, object> props, SessionState owedSession,
@@ -3107,7 +3113,8 @@ namespace ShardPilot
                     }
 
                     lifecycle = new SessionLifecycle(_sessionState.OwesStart,
-                        provisional ? Thread.CurrentThread.ManagedThreadId : 0, !provisional);
+                        provisional ? Thread.CurrentThread.ManagedThreadId : 0, !provisional)
+                        { StartedAtUtc = prepared.TimestampUtc };
                     _sessionState = new SessionState(
                         normalizedSessionId, prepared.SessionSequence, false, lifecycle);
 
@@ -5050,6 +5057,11 @@ namespace ShardPilot
                 }
 
                 var attached = PreviewAttachedSession(prepared, attachCurrentSession, _sessionState);
+                // A promotion can trigger an owed start after its occurrence was
+                // captured. Keep the original time whenever it fits this session.
+                if (prepared.TimestampUtc < attached.Lifecycle.StartedAtUtc &&
+                    ShardPilotPromotionsEvents.Managed(prepared.Name))
+                    prepared.TimestampUtc = attached.Lifecycle.StartedAtUtc;
                 if (prepared.Name == "app.session_started") CarryLifecycleTransitionsLocked(prepared);
                 if (!AdmitEventSize(prepared, refusal)) return false;
                 ClaimReplacedSessionEndLocked(replacementEnd, prepared.TimestampUtc, null,
@@ -11118,14 +11130,12 @@ namespace ShardPilot
         /// Anon-keyed receipts ride the publishable key where one is
         /// configured — the key has no identity binding, so the historic
         /// actor is the correct subject — EXCEPT a CURRENT-anon GRANT in a
-        /// no-configured-user Mode-B session, which rides the JWT (a
-        /// publishable-key grant is denials-only server-side, and with no
+        /// no-configured-user Mode-B session, which rides the JWT (with no
         /// declared user the mint binds the current anon, so the token
         /// vouches for it). Verified-keyed receipts ride the JWT ONLY —
         /// never a publishable fallback, which would misrecord the decision
         /// under the caller's anon scope (parking guarantees the provider
-        /// exists by dispatch time). 401 handling follows the CREDENTIAL
-        /// used, never the configured mode — see the settle.
+        /// exists by dispatch time). Only a JWT rejection can force a refresh.
         /// </summary>
         private bool ConsentReceiptUsesPublishableKey(ShardPilotConsentOutboxEntry entry)
         {
@@ -13010,20 +13020,21 @@ namespace ShardPilot
 
             var code = "http_" + status.ToString(System.Globalization.CultureInfo.InvariantCulture);
 
-            // 401 handling follows the CREDENTIAL the dispatch actually used,
-            // never the configured mode: a
-            // publishable-key 401 is a static credential's permanent verdict
-            // — terminal even while a TokenProvider is configured for other
-            // receipts — and says nothing about the cached JWT, so it must
-            // neither retry nor invalidate the token another receipt is
-            // about to ride.
+            // A Mode A refusal can clear after a server configuration change.
+            // In dual mode a rejected publishable key still says nothing about
+            // the cached JWT. Only a 401 on that JWT can trigger a refresh.
             var healable401 = status == 401 && _tokenManager != null && !usedPublishableKey;
-            var retryable = status == 0 || status == 408 || status == 429 || (status >= 500 && status <= 599) ||
+            var modeARefusal = usedPublishableKey && !_config.UsesTokenProvider && (status == 401 || status == 403);
+            // Denials keep the ordinary retry timer. Grants need their own
+            // deadline so a later denial can dispatch immediately.
+            var retryable = (modeARefusal && !entry.AnalyticsGranted) ||
+                status == 0 || status == 408 || status == 429 || (status >= 500 && status <= 599) ||
                 healable401 || ShardPilotUnityWebRequestTransport.IsUntypedRoutingResponse(status, response?.Body);
             _stats.RecordConsentFailed(ShardPilotDiagnostics.Redact(_config, code, requestBearer));
-            if (status == 403 && usedPublishableKey && entry.AnalyticsGranted &&
-                entry.Kind == ShardPilotConsentOutbox.KindAnon && entry.ActorIdentifier == _config.AnonymousId &&
-                IsAnonymousGrantRefusal(response.Body))
+            var holdUntilRestart = status == 403 && usedPublishableKey && entry.AnalyticsGranted &&
+                _consentOutbox.HasDurableBackend && IsAnonymousGrantRefusal(response.Body);
+            if ((modeARefusal || holdUntilRestart) && entry.AnalyticsGranted &&
+                entry.Kind == ShardPilotConsentOutbox.KindAnon && entry.ActorIdentifier == _config.AnonymousId)
             {
                 bool deferred;
                 lock (_gate)
@@ -13032,7 +13043,7 @@ namespace ShardPilot
                         _consentInFlightKey == entry.IdempotencyKey &&
                         _consentOutbox.OwnScope.DeferCurrentGrant(entry,
                             entry.GrantRetryTicks > 0 ? entry.GrantEmittedKind : _config.ConsentKindEmissionEnabled,
-                            response.RetryAfterSeconds, _consentBackoffJitter.NextDouble());
+                            response.RetryAfterSeconds, _consentBackoffJitter.NextDouble(), holdUntilRestart);
                     if (deferred)
                     {
                         ClearConsentInFlightLocked(entry);
@@ -13042,6 +13053,7 @@ namespace ShardPilot
                 if (deferred)
                 {
                     PersistConsentOutbox();
+                    if (!holdUntilRestart) WakeWorker();
                     MaybeKickConsentOutbox(workerCadence: false);
                     return;
                 }
@@ -13148,7 +13160,7 @@ namespace ShardPilot
                     _consentTokenRetryWakeAt = DateTime.MinValue;
 
                     // A withheld grant whose receipt takes a TERMINAL drop
-                    // (e.g. an untyped 403) still completes the observable
+                    // (e.g. a 400) still completes the observable
                     // grant persist: the drop is a DELIVERY outcome, not a
                     // decision change — the un-withheld path persists the grant
                     // before the dispatch outcome is even known, and this path
@@ -13196,7 +13208,7 @@ namespace ShardPilot
         private static bool IsAnonymousGrantRefusal(string body)
         {
             // The diagnostic status parser flattens details. Here a duplicate
-            // key or a second reason must not turn a refusal into a retry.
+            // key or a second reason must not force a wait until restart.
             return ShardPilotJsonParser.TryParseUniqueObject(body, out var root, out _) &&
                 root.TryGetValue("error", out var error) && error is Dictionary<string, object> envelope &&
                 envelope.TryGetValue("code", out var code) && code as string == "forbidden" &&
@@ -17325,15 +17337,13 @@ namespace ShardPilot
             // before the grant's receipt row exists is terminally suppressed
             // per-event (suppressed_no_consent in the 202), so within one
             // cycle the receipt handoff must precede the batch handoff. This
-            // SEQUENCES THE HANDOFFS ONLY: the batch send below proceeds in
-            // this same cycle without waiting for the receipt's
-            // acknowledgment — ack-gating (variant b) was deliberately not
-            // taken. The dispatch runs under the consent dispatch gate, so a
+            // ordinarily sequences only the handoffs. After a credential
+            // refusal the retry must also settle before batches can resume.
+            // The dispatch runs under the consent dispatch gate, so a
             // decision-time handoff caught mid-flight is waited out (a local
             // enqueue wait, never a network wait) instead of being mistaken
             // for "nothing pending". Mode-agnostic:
-            // a Mode-A grant dispatches under the sp_ key and the server's
-            // documented terminal 403 drops it and releases the gate.
+            // a refused Mode A grant holds the gate again during backoff.
             //
             // MOST-VOUCHING interplay: this pump rides the PUBLISH's own
             // already-resolved bearer (mode-level: the JWT when a provider
@@ -17387,8 +17397,7 @@ namespace ShardPilot
                 // Dispatch gate: while ANY analytics-GRANT receipt
                 // is retained undispatched — parked behind a Retry-After or
                 // backoff window, queued behind another receipt (serial FIFO
-                // delivery: only the head can be in flight, and an in-flight
-                // head releases the gate ONLY for itself), or reloaded from
+                // delivery), awaiting a credential retry response, or reloaded from
                 // the durable outbox after a relaunch — the event-batch leg
                 // refuses with the distinct consent_receipt_pending reason:
                 // events dispatched now would overtake the grant on the wire

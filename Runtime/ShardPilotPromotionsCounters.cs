@@ -94,7 +94,9 @@ namespace ShardPilot
             var placementKey = ShardPilotPromotionsCache.ScopeKey("place", card.Placement);
             var promoKey = ShardPilotPromotionsCache.ScopeKey("promo", card.Promotion);
             var rows = _granted ? _rows : _unpersistedRows;
-            if (rows.Count > MaxRows - 2 && (!rows.ContainsKey(promoKey) || !rows.ContainsKey(placementKey))) return false;
+            var additions = rows.ContainsKey(promoKey) ? 0 : 1;
+            if (!click && !rows.ContainsKey(placementKey)) additions++;
+            if (rows.Count + additions > MaxRows) return false;
             var elapsed = now.UtcDateTime.Ticks;
             rows.TryGetValue(promoKey, out var promotion);
             if (click) promotion.Clicked = Math.Max(promotion.Clicked, elapsed);
