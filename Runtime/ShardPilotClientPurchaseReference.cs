@@ -17,7 +17,7 @@ namespace ShardPilot
     {
         /// <summary>The client is closed or shutting down.</summary>
         public const string NotInitialized = "not_initialized";
-        /// <summary>Analytics consent is not granted, locally or on the server.</summary>
+        /// <summary>Local admission or server verification is missing.</summary>
         public const string ConsentRequired = "consent_required";
         /// <summary>The request did not reach the service.</summary>
         public const string Offline = "offline";
@@ -117,13 +117,19 @@ namespace ShardPilot
     {
         private string? _purchaseReference;
         private long _purchaseReferenceEpoch;
+        private NonObjectionAdmission? _purchaseReferenceBasis;
+
+        private bool PurchaseAdmissionCurrentLocked(long epoch, NonObjectionAdmission? basis) =>
+            !IntakeClosed && _consentDenialEpoch == epoch &&
+            (basis == null ? _consentState == ShardPilotConsentState.Granted :
+                ReferenceEquals(basis, _nonObjectionAdmission) && NonObjectionAdmittedLocked &&
+                basis.Kind == "anon" && string.Equals(basis.Actor, _config.AnonymousId, StringComparison.Ordinal));
         private List<Action<ShardPilotPurchaseReferenceResult>>? _purchaseReferenceWaiters;
 
         /// <summary>
         /// The purchase reference last issued to this client's anonymous
         /// installation, or null. It is held in memory only and is served
-        /// only while analytics consent stays granted in the epoch it was
-        /// issued for; a closed client serves nothing. Never touches the network.
+        /// only while the original grant or acknowledged non-objection is current.
         /// </summary>
         public string? PurchaseReference
         {
@@ -131,8 +137,7 @@ namespace ShardPilot
             {
                 lock (_gate)
                 {
-                    return !IntakeClosed && _consentState == ShardPilotConsentState.Granted &&
-                        _consentDenialEpoch == _purchaseReferenceEpoch ? _purchaseReference : null;
+                    return PurchaseAdmissionCurrentLocked(_purchaseReferenceEpoch, _purchaseReferenceBasis) ? _purchaseReference : null;
                 }
             }
         }
@@ -140,8 +145,8 @@ namespace ShardPilot
         /// <summary>
         /// Requests the purchase reference for this installation. Requires
         /// <see cref="ShardPilotConfig.PurchaseReferenceEnabled"/>, a publishable
-        /// key, an anonymous identifier and granted analytics consent; without
-        /// consent nothing is sent and the callback gets
+        /// key, an anonymous identifier and an analytics grant or a current
+        /// acknowledged non-objection. Otherwise the callback gets
         /// <see cref="ShardPilotPurchaseReferenceResult.ConsentRequired"/>. One
         /// request is in flight at a time and a second caller shares its answer;
         /// nothing is retried automatically. The callback runs once on the
@@ -152,15 +157,15 @@ namespace ShardPilot
         {
             if (!_fetchCallbackHost.IsLive || !FetchOwnerCurrent) return false;
             long epoch = 0;
+            NonObjectionAdmission? basis = null;
             // Delivery is queued to the host; a reference reaches game code only
-            // while the grant it was asked under still holds at that moment.
+            // while its original admission is still current.
             callback = _fetchCallbackHost.WrapCallback(callback, () => FetchOwnerCurrent, result =>
             {
                 if (!result.Success) return result;
                 lock (_gate)
                 {
-                    return !IntakeClosed && _consentState == ShardPilotConsentState.Granted &&
-                        _consentDenialEpoch == epoch
+                    return PurchaseAdmissionCurrentLocked(epoch, basis)
                         ? result
                         : ShardPilotPurchaseReferenceResult.Failure(ShardPilotPurchaseReferenceResult.ConsentRequired);
                 }
@@ -171,9 +176,10 @@ namespace ShardPilot
             {
                 actor = _config.AnonymousId;
                 epoch = _consentDenialEpoch;
+                if (_consentState == ShardPilotConsentState.Unknown) basis = _nonObjectionAdmission;
                 if (IntakeClosed) refusal = ShardPilotPurchaseReferenceResult.NotInitialized;
                 else if (!_config.PurchaseReferenceEnabled) refusal = ShardPilotPurchaseReferenceResult.Disabled;
-                else if (_consentState != ShardPilotConsentState.Granted)
+                else if (!PurchaseAdmissionCurrentLocked(epoch, basis))
                 {
                     _purchaseReference = null;
                     refusal = ShardPilotPurchaseReferenceResult.ConsentRequired;
@@ -196,23 +202,22 @@ namespace ShardPilot
             }
 
             // The body carries the installation identifier, so the sender
-            // rechecks the grant immediately before anything leaves.
+            // rechecks admission immediately before anything leaves.
             var request = ShardPilotPurchaseReferenceWire.BuildRequest(_config, actor);
             request.BeforeSend = () =>
             {
                 lock (_gate)
                 {
-                    return !IntakeClosed && _consentState == ShardPilotConsentState.Granted &&
-                        _consentDenialEpoch == epoch;
+                    return PurchaseAdmissionCurrentLocked(epoch, basis);
                 }
             };
             try
             {
-                _httpSender!.Send(request, response => CompletePurchaseReference(epoch, response));
+                _httpSender!.Send(request, response => CompletePurchaseReference(epoch, basis, response));
             }
             catch
             {
-                CompletePurchaseReference(epoch, null);
+                CompletePurchaseReference(epoch, basis, null);
             }
             return true;
         }
@@ -221,7 +226,7 @@ namespace ShardPilot
         // later denial, a regrant or a close turns a late answer into a refusal
         // and leaves nothing cached. Only a request that never reached the
         // service keeps an earlier reference.
-        private void CompletePurchaseReference(long epoch, ShardPilotHttpResponse? response)
+        private void CompletePurchaseReference(long epoch, NonObjectionAdmission? basis, ShardPilotHttpResponse? response)
         {
             var result = ShardPilotPurchaseReferenceWire.Classify(response);
             List<Action<ShardPilotPurchaseReferenceResult>>? waiters;
@@ -231,12 +236,13 @@ namespace ShardPilot
                 _purchaseReferenceWaiters = null;
                 if (IntakeClosed)
                     result = ShardPilotPurchaseReferenceResult.Failure(ShardPilotPurchaseReferenceResult.NotInitialized);
-                else if (_consentState != ShardPilotConsentState.Granted || _consentDenialEpoch != epoch)
+                else if (!PurchaseAdmissionCurrentLocked(epoch, basis))
                     result = ShardPilotPurchaseReferenceResult.Failure(ShardPilotPurchaseReferenceResult.ConsentRequired);
                 if (result.Success)
                 {
                     _purchaseReference = result.Reference;
                     _purchaseReferenceEpoch = epoch;
+                    _purchaseReferenceBasis = basis;
                 }
                 else if (result.Error != ShardPilotPurchaseReferenceResult.Offline) _purchaseReference = null;
             }

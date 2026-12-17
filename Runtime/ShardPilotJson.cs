@@ -641,7 +641,7 @@ namespace ShardPilot
             builder.Append('"');
         }
 
-        private sealed class JsonWriter
+        internal sealed class JsonWriter
         {
             private readonly StringBuilder _builder = new StringBuilder();
             private readonly Stack<bool> _needsComma = new Stack<bool>();

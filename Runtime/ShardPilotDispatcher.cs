@@ -1148,6 +1148,7 @@ namespace ShardPilot
         /// </summary>
         internal void DrainQueuedWork()
         {
+            ShardPilotSdk.TickPlayAttribution();
             // The delegate snapshot can run outside the gate; a callback may re-enter or retire the host.
             _consentPolicyDeadlines?.Invoke();
             DrainHostCalls();

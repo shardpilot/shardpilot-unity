@@ -524,7 +524,7 @@ namespace ShardPilot
         /// lowercase UUID to pass unchanged to the store checkout, as Google
         /// Play's obfuscated account ID or the App Store's app account token.
         /// Requires <see cref="ShardPilotConfig.PurchaseReferenceEnabled"/> and
-        /// granted analytics consent; without consent nothing is sent and the
+        /// an analytics grant or current acknowledged non-objection. Without either the
         /// callback reports <c>consent_required</c>. Returns false when no
         /// request starts; before Initialize no callback runs. See
         /// <see cref="ShardPilotClient.FetchPurchaseReference"/>.
@@ -536,7 +536,7 @@ namespace ShardPilot
         }
 
         /// <summary>
-        /// The purchase reference last issued while consent stays granted, or
+        /// The latest purchase reference while its original admission is current, or
         /// null. Memory only; never touches the network.
         /// </summary>
         public static string? PurchaseReference
@@ -707,6 +707,7 @@ namespace ShardPilot
         public static Task<ShardPilotResult> CloseAsync(TimeSpan? timeout = null)
         {
             ShardPilotClient client;
+            ShardPilotAttributionQueue play;
             TaskCompletionSource<ShardPilotResult> completion;
             lock (Gate)
             {
@@ -717,6 +718,7 @@ namespace ShardPilot
                 completion = new TaskCompletionSource<ShardPilotResult>(TaskCreationOptions.RunContinuationsAsynchronously);
                 _closeCompletion = completion;
                 _client = null;
+                play = DetachPlayLocked();
                 _remoteConfig = null;
                 if (_crashHooks != null)
                 {
@@ -724,6 +726,7 @@ namespace ShardPilot
                     _crashHooks = null;
                 }
             }
+            RetirePlay(play);
             _ = CompleteCloseOperationAsync(client, completion, timeout);
             return completion.Task;
         }
@@ -734,16 +737,20 @@ namespace ShardPilot
         }
         internal static void ClearHostRoots(bool entering)
         {
+            ShardPilotAttributionQueue play;
             lock (Gate)
             {
                 _client = null; _remoteConfig = null;
+                play = DetachPlayLocked();
                 _crashHooks?.Dispose(); _crashHooks = null;
                 if (entering) _closeCompletion = null;
             }
+            RetirePlay(play);
         }
 
         internal static void DetachDisposedClient(ShardPilotClient client)
         {
+            ShardPilotAttributionQueue play;
             TaskCompletionSource<ShardPilotResult> completion;
             lock (Gate)
             {
@@ -751,9 +758,11 @@ namespace ShardPilot
                 completion = new TaskCompletionSource<ShardPilotResult>(TaskCreationOptions.RunContinuationsAsynchronously);
                 _closeCompletion = completion;
                 _client = null;
+                play = DetachPlayLocked();
                 _remoteConfig = null;
                 if (_crashHooks != null) { _crashHooks.Dispose(); _crashHooks = null; }
             }
+            RetirePlay(play);
             _ = CompleteCloseOperationAsync(client, completion, null);
         }
 

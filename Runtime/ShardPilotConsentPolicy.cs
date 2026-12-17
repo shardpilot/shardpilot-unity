@@ -437,6 +437,22 @@ namespace ShardPilot
             return true;
         }
 
+        // The optional age hint is bounded in Unicode scalar values. Other
+        // request fields and the response retain their own byte limits.
+        private static bool ValidAgeMember(string value)
+        {
+            if (value == null || value.Length > 64 || string.IsNullOrWhiteSpace(value)) return false;
+            var count = 0;
+            for (var i = 0; i < value.Length; i++)
+            {
+                if (++count > 32) return false;
+                if (!char.IsSurrogate(value[i])) continue;
+                if (!char.IsSurrogatePair(value, i)) return false;
+                i++;
+            }
+            return true;
+        }
+
         private static bool Request(ShardPilotConsentPolicyContext context, out string root, out string body)
         {
             root = body = null;
@@ -449,7 +465,7 @@ namespace ShardPilot
             if (context.Store != null && context.Store != "steam" && context.Store != "apple" &&
                 context.Store != "google_play" && context.Store != "standalone") return false;
             var age = context.AgeBand;
-            if (age != null && (context.AgeAdsRules || !Bounded(age.Vocabulary, 32) || !Bounded(age.Band, 32))) return false;
+            if (age != null && (context.AgeAdsRules || !ValidAgeMember(age.Vocabulary) || !ValidAgeMember(age.Band))) return false;
             root = ShardPilotConfig.NormalizePolicyEndpoint(context.AppUrl);
             var fields = new Dictionary<string, object>
             {

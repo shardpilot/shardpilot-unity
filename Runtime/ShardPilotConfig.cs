@@ -156,8 +156,8 @@ namespace ShardPilot
         /// Enables <see cref="ShardPilotSdk.FetchPurchaseReference"/>: an opaque
         /// reference issued for this installation, which the game passes to its
         /// store checkout so a verified store purchase can be attributed without
-        /// signing the player in. Requires a publishable key and granted
-        /// analytics consent. Defaults to false.
+        /// signing the player in. Requires a publishable key and an analytics grant
+        /// or current acknowledged non-objection. Defaults to false.
         /// </summary>
         public bool PurchaseReferenceEnabled { get; set; }
 
@@ -358,6 +358,10 @@ namespace ShardPilot
         /// ignores unknown config members.
         /// </summary>
         public bool ConsentKindEmissionEnabled { get; set; } = true;
+
+        /// <summary>Enables explicit Play install attribution decisions. Defaults to
+        /// false. Enabling this alone never connects to the store or grants a purpose.</summary>
+        public bool PlayInstallReferrerEnabled { get; set; }
 
         /// <summary>
         /// Hard cap on the number of spooled events (default 2000). When
