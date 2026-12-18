@@ -40,6 +40,10 @@ namespace ShardPilot
             return w.ToString();
         }
 
+        internal static bool IntakeDisabled(string body) => body != null && body.Length <= 8192 &&
+            ShardPilotJsonParser.TryParseUniqueObject(body, out var fields, out _) && fields.Count == 1 &&
+            fields.TryGetValue("error", out var code) && code as string == "attribution_not_enabled";
+
         internal static string Receipt(string body, bool denied, out bool replayed)
         {
             replayed = false;

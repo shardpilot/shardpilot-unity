@@ -36,7 +36,14 @@ choice in the game and reassert it unchanged after each launch. Check the result
 for local recording failures. A previous grant receipt alone cannot start a read.
 The SDK queues one install with the allowed link proof and Play server times,
 never the raw query. Transport errors, throttling and server failures back off.
-Install retries stop after 72 hours from the first permitted open. When a
+If the server replies with `{"error":"attribution_not_enabled"}` to the
+decision, the SDK keeps the choice pending and retries the same bytes after
+backoff. It honors `Retry-After` across restarts. This response grants no
+permission to read the Play referrer. Other terminal client errors end the
+grant attempt.
+
+Pending grant retries and install reporting stop after 72 hours from the
+first permitted open. This deadline does not cancel a withdrawal. When a
 decision response is lost, the game must still confirm that exact choice on
 restart. A retry can use a replayed acknowledgement only for a grant the SDK
 previously submitted. A refused withdrawal stays pending. After correcting

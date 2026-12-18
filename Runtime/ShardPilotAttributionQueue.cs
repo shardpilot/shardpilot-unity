@@ -165,7 +165,7 @@ namespace ShardPilot
             try
             {
                 if (!Live) Stop();
-                else if (_approved && !InWindow(now)) Finish();
+                else if (Expired(now)) Finish();
                 else if (_flight != null) { if (now >= _deadline) Retry(now); }
                 else if (now >= _next)
                 {
@@ -217,6 +217,11 @@ namespace ShardPilot
 
         private bool InWindow(long now) => now >= _at && now - _at < 72 * 3600000L;
 
+        // A pending grant retry still belongs to the original install. Keep
+        // withdrawals and the first submission of a new choice independent.
+        private bool Expired(long now) =>
+            !_deny && (_approved || _submitted || _failures > 0) && !InWindow(now);
+
         private void Send(long now)
         {
             bool consent = !_approved;
@@ -233,7 +238,8 @@ namespace ShardPilot
             request.BeforeSend = () =>
             {
                 if (_flight != request || !Live) return false;
-                if (!consent) return InWindow(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+                if (Expired(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds())) return false;
+                if (!consent) return true;
                 if (!_submitted && !_deny)
                 {
                     _submitted = true;
@@ -249,7 +255,8 @@ namespace ShardPilot
                 try
                 {
                     long status = response == null || response.TransportError ? 0 : response.StatusCode;
-                    if (status == 0 || status == 429 || status >= 500)
+                    if (status == 0 || status == 429 || status >= 500 ||
+                        (consent && status >= 400 && status < 500 && ShardPilotAttributionWire.IntakeDisabled(response.Body)))
                         Retry(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), response?.RetryAfterSeconds ?? 0);
                     else if (status >= 400 && status < 500)
                     {
