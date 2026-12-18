@@ -49,6 +49,14 @@ restart. A retry can use a replayed acknowledgement only for a grant the SDK
 previously submitted. A refused withdrawal stays pending. After correcting
 credentials, reassert the original denial before recording any new grant.
 
+If the player grants permission again before the server accepts a captured
+install, the SDK waits for the new decision receipt. It keeps the original
+first-open ID, timestamp, release labels, Play result and retry deadline.
+Only the grant receipt can change. Retries under the same receipt keep the
+exact body. Withdrawal discards the pending report. If the server already
+accepted the first attempt but its reply was lost, a conflict ends the retry
+without creating another install.
+
 ## Identify the release
 
 Set `AppVersion` before initialization or let the SDK use Unity's
@@ -102,7 +110,9 @@ Retries send the same result and first-open ID without another Play read.
    After confirmation and the retry deadline, compare the first-open IDs and
    body bytes at the receiver. Repeat with an app update between attempts
    and confirm the original version and build. Acknowledge success, restart
-   and verify silence.
+   and verify silence. In a separate run, make a fresh grant after the 503.
+   Require one renewed receipt, the original ID and unchanged install data.
+   Repeat with withdrawal instead and check for zero further install sends.
 6. Repeat with withdrawal between connection and read. Expect no read or
    install, including after the stale callback arrives. Record the build,
    Android and Play versions, counter deltas and pass or fail only.

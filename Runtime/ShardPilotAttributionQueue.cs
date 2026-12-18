@@ -13,6 +13,8 @@ namespace ShardPilot
         private readonly string _key;
         private readonly Func<bool> _current;
         private readonly Func<IPlayReferrerConnection> _connect;
+        private readonly AppleAttribution _apple;
+        private readonly Func<bool> _appleCurrent;
         private readonly IShardPilotHttpRequestSender _sender;
         private readonly ShardPilotConfig _config;
         private IPlayReferrerConnection _play;
@@ -21,19 +23,25 @@ namespace ShardPilot
         private int _failures;
         private string _first, _decision, _choice, _signal, _witness = "";
         private string _version = "", _build = "";
-        private bool _deny, _captured, _approved, _submitted, _stopped = true;
+        private bool _deny, _captured, _approved, _submitted;
+        private volatile bool _stopped = true;
         internal bool IsWithdrawal => _deny;
+
+        // A completed installation also stays captured to prevent a second Play read.
+        private bool PendingInstall => _apple == null && _captured && !string.IsNullOrEmpty(_signal) && _signal != "done";
 
         internal ShardPilotAttributionQueue(ShardPilotConfig config, IShardPilotKeyValueStore store,
             Func<bool> current, Func<IPlayReferrerConnection> connect,
-            IShardPilotHttpRequestSender sender)
+            IShardPilotHttpRequestSender sender, AppleAttribution apple = null)
         {
             _store = store;
             _current = current;
             _connect = connect;
             _sender = sender;
             _config = config;
-            _key = "shardpilot.play." + Digest(ShardPilotJson.CaptureMap(new Dictionary<string, object>
+            _apple = apple;
+            if (apple != null) _appleCurrent = () => Live;
+            _key = (apple == null ? "shardpilot.play." : "shardpilot.apple.") + Digest(ShardPilotJson.CaptureMap(new Dictionary<string, object>
             {
                 ["origin"] = config.IngestUrl, ["workspace"] = config.WorkspaceKey,
                 ["app"] = config.AppKey, ["environment"] = config.EnvironmentKey,
@@ -107,7 +115,7 @@ namespace ShardPilot
                     // Never replace an outstanding withdrawal with a new grant.
                     if (!_deny && _choice != null && _choice.StartsWith("deny:", StringComparison.Ordinal)
                         && _signal != "done") return false;
-                    if (!_deny && string.IsNullOrEmpty(_first))
+                    if (_apple == null && !_deny && string.IsNullOrEmpty(_first))
                     {
                         (_first, _at) = (Guid.NewGuid().ToString("D"), now);
                         _version = ShardPilotAttributionWire.ReleaseLabel(_config.AppVersion);
@@ -118,14 +126,21 @@ namespace ShardPilot
                     _choice = choice;
                     _decision = ShardPilotAttributionWire.Choice(_config.AnonymousId, choice.Substring(choice.IndexOf(':') + 1),
                         policy, evidence, _witness);
-                    _signal = "";
-                    _next = _failures = 0;
+                    // A withdrawal discards evidence immediately. A fresh grant
+                    // still needs its own receipt before the pending report can run.
+                    if (_deny || !PendingInstall)
+                    {
+                        _signal = "";
+                        _next = 0;
+                    }
+                    _failures = 0;
                     Save();
                 }
                 _stopped = _signal == "done";
                 // Only an acknowledgement of this very choice survives. A prior
                 // choice's witness is just a precondition for the next decision.
-                _approved = _approved && !_stopped && !_deny && !string.IsNullOrEmpty(_witness);
+                // iOS requires the service to confirm the choice again on every launch.
+                _approved = _apple == null && _approved && !_stopped && !_deny && !string.IsNullOrEmpty(_witness);
                 return true;
             }
             catch { Stop(); return false; }
@@ -141,6 +156,7 @@ namespace ShardPilot
         internal void Stop()
         {
             _stopped = true;
+            _apple?.Clear();
             _flight = null;
             Disconnect();
         }
@@ -154,7 +170,8 @@ namespace ShardPilot
             if (!Live) return;
             _failures = Math.Min(10, _failures + 1);
             int delay = Math.Min(900, 1 << _failures);
-            _next = now + 1000L * Math.Max(after, delay) + new Random().Next(delay * 500);
+            long retryAt = now + 1000L * Math.Max(after, delay) + new Random().Next(delay * 500);
+            _next = PendingInstall ? Math.Max(_next, retryAt) : retryAt;
             Save();
         }
 
@@ -165,11 +182,14 @@ namespace ShardPilot
             try
             {
                 if (!Live) Stop();
-                else if (Expired(now)) Finish();
+                else if (PlayExpired(now)) Finish();
                 else if (_flight != null) { if (now >= _deadline) Retry(now); }
-                else if (now >= _next)
+                // A new decision can go out immediately. Its acknowledgement
+                // must not shorten the pending install's Retry-After.
+                else if (now >= _next || (PendingInstall && !_approved && !_submitted && _failures == 0))
                 {
-                    if (!_approved || _signal.Length != 0) Send(now);
+                    if (!_approved || (_apple == null && _signal.Length != 0)) Send(now);
+                    else if (_apple != null) _apple.Tick(now, _appleCurrent);
                     else CapturePlay(now);
                 }
             }
@@ -179,6 +199,13 @@ namespace ShardPilot
             }
             return !_stopped;
         }
+
+        private bool AppleAllowed => _apple != null && !_deny && _approved && Live;
+
+        internal string TakeAppleToken(long now) => AppleAllowed ? _apple.TakeToken(now) : null;
+
+        internal bool UpdateAppleConversion(int fine, ShardPilotAppleCoarseValue coarse, bool lockWindow)
+            => AppleAllowed && _apple.Update(fine, coarse, lockWindow);
 
         private void CapturePlay(long now)
         {
@@ -219,8 +246,8 @@ namespace ShardPilot
 
         // A pending grant retry still belongs to the original install. Keep
         // withdrawals and the first submission of a new choice independent.
-        private bool Expired(long now) =>
-            !_deny && (_approved || _submitted || _failures > 0) && !InWindow(now);
+        private bool PlayExpired(long now) =>
+            _apple == null && !_deny && (_approved || _submitted || _failures > 0) && !InWindow(now);
 
         private void Send(long now)
         {
@@ -238,7 +265,7 @@ namespace ShardPilot
             request.BeforeSend = () =>
             {
                 if (_flight != request || !Live) return false;
-                if (Expired(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds())) return false;
+                if (PlayExpired(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds())) return false;
                 if (!consent) return true;
                 if (!_submitted && !_deny)
                 {
@@ -268,8 +295,28 @@ namespace ShardPilot
                     {
                         var witness = ShardPilotAttributionWire.Receipt(response.Body, _deny, out bool replayed);
                         if (witness == null) { Stop(); return; }
+                        // A replay acknowledges a past decision. It can settle the
+                        // request but cannot authorize a new Apple capture or update.
+                        bool resumePlay = _apple == null && retryingChoice;
+                        if (_deny || (replayed && !resumePlay) || (_captured && !PendingInstall))
+                        {
+                            _witness = witness;
+                            Finish();
+                            return;
+                        }
+                        if (PendingInstall && witness != _witness)
+                        {
+                            // Reuse the captured bytes, including the original first-open
+                            // identity. Only the server's new permission receipt changes.
+                            if (!ShardPilotJsonParser.TryParseUniqueObject(_signal, out _, out var raw) ||
+                                !raw.TryGetValue("grant", out var grant) || grant != _witness)
+                            { Stop(); return; }
+                            int start = _signal.IndexOf(grant, StringComparison.Ordinal);
+                            if (start < 0 || start != _signal.LastIndexOf(grant, StringComparison.Ordinal))
+                            { Stop(); return; }
+                            _signal = _signal.Substring(0, start) + witness + _signal.Substring(start + grant.Length);
+                        }
                         _witness = witness;
-                        if (_deny || (replayed && !retryingChoice) || _captured) { Finish(); return; }
                         _approved = true;
                         _failures = 0;
                         Save();

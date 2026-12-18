@@ -707,7 +707,7 @@ namespace ShardPilot
         public static Task<ShardPilotResult> CloseAsync(TimeSpan? timeout = null)
         {
             ShardPilotClient client;
-            ShardPilotAttributionQueue play;
+            ShardPilotAttributionQueue attribution;
             TaskCompletionSource<ShardPilotResult> completion;
             lock (Gate)
             {
@@ -718,7 +718,7 @@ namespace ShardPilot
                 completion = new TaskCompletionSource<ShardPilotResult>(TaskCreationOptions.RunContinuationsAsynchronously);
                 _closeCompletion = completion;
                 _client = null;
-                play = DetachPlayLocked();
+                attribution = DetachAttributionLocked();
                 _remoteConfig = null;
                 if (_crashHooks != null)
                 {
@@ -726,7 +726,7 @@ namespace ShardPilot
                     _crashHooks = null;
                 }
             }
-            RetirePlay(play);
+            RetireAttribution(attribution);
             _ = CompleteCloseOperationAsync(client, completion, timeout);
             return completion.Task;
         }
@@ -737,20 +737,20 @@ namespace ShardPilot
         }
         internal static void ClearHostRoots(bool entering)
         {
-            ShardPilotAttributionQueue play;
+            ShardPilotAttributionQueue attribution;
             lock (Gate)
             {
                 _client = null; _remoteConfig = null;
-                play = DetachPlayLocked();
+                attribution = DetachAttributionLocked();
                 _crashHooks?.Dispose(); _crashHooks = null;
                 if (entering) _closeCompletion = null;
             }
-            RetirePlay(play);
+            RetireAttribution(attribution);
         }
 
         internal static void DetachDisposedClient(ShardPilotClient client)
         {
-            ShardPilotAttributionQueue play;
+            ShardPilotAttributionQueue attribution;
             TaskCompletionSource<ShardPilotResult> completion;
             lock (Gate)
             {
@@ -758,11 +758,11 @@ namespace ShardPilot
                 completion = new TaskCompletionSource<ShardPilotResult>(TaskCreationOptions.RunContinuationsAsynchronously);
                 _closeCompletion = completion;
                 _client = null;
-                play = DetachPlayLocked();
+                attribution = DetachAttributionLocked();
                 _remoteConfig = null;
                 if (_crashHooks != null) { _crashHooks.Dispose(); _crashHooks = null; }
             }
-            RetirePlay(play);
+            RetireAttribution(attribution);
             _ = CompleteCloseOperationAsync(client, completion, null);
         }
 

@@ -4,53 +4,73 @@ namespace ShardPilot
 {
     public static partial class ShardPilotSdk
     {
-        private static ShardPilotAttributionQueue _playAttribution;
+        private static ShardPilotAttributionQueue _attribution;
 
-        // Detach with the client under Gate. Never call Java under this lock.
-        private static ShardPilotAttributionQueue DetachPlayLocked()
+        // Only one platform runs per player. Never call a native API under Gate.
+        private static ShardPilotAttributionQueue DetachAttributionLocked()
         {
-            var previous = _playAttribution;
-            _playAttribution = null;
+            var previous = _attribution;
+            _attribution = null;
             return previous;
         }
 
-        private static void RetirePlay(ShardPilotAttributionQueue work)
+        private static void RetireAttribution(ShardPilotAttributionQueue work)
         {
             if (work == null) return;
             if (ShardPilotHostLifecycle.IsMainThread) work.Stop();
             else ShardPilotDispatcher.RunOnMainThread(work.Stop);
         }
 
-        internal static void TickPlayAttribution()
+        internal static void TickAttribution()
         {
-            var work = _playAttribution;
-            if (work != null && !work.Tick(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()) && work == _playAttribution)
-                _playAttribution = null;
+            var work = _attribution;
+            if (work != null && !work.Tick(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()) && work == _attribution)
+                _attribution = null;
         }
 
         /// <summary>On the main thread, attest the game's current attribution choice for this
         /// anonymous installation. Call again after each launch. Success means locally recorded,
         /// never permission for another purpose or proof of delivery.</summary>
         public static ShardPilotResult SetPlayAttributionConsent(bool granted, string choiceId, string policyVersion = null, string evidenceRef = null)
+            => SetAttributionChoice(false, granted, choiceId, policyVersion, evidenceRef, false);
+
+        /// <summary>Reassert the current iOS choice each launch. Only a completed adult
+        /// declaration qualifies. Withdrawal never needs an age or notice.</summary>
+        public static ShardPilotResult SetAppleAttributionConsent(bool granted, string choiceId,
+            string policyVersion = null, string evidenceRef = null, bool confirmedAdult = false)
+            => SetAttributionChoice(true, granted, choiceId, policyVersion, evidenceRef, confirmedAdult);
+
+        private static ShardPilotResult SetAttributionChoice(bool apple, bool granted, string choiceId,
+            string policyVersion, string evidenceRef, bool confirmedAdult)
         {
             if (!ShardPilotHostLifecycle.IsMainThread)
                 return new ShardPilotResult(false, "main_thread_required", false);
-            var previous = _playAttribution;
+#if UNITY_IOS && !UNITY_EDITOR
+            if (!apple) return new ShardPilotResult(false, "play_unavailable", false);
+#else
+            if (apple) return new ShardPilotResult(false, "apple_unavailable", false);
+#endif
+            var previous = _attribution;
             if (previous != null && !previous.IsWithdrawal)
             {
                 previous.Stop();
-                _playAttribution = null;
+                _attribution = null;
             }
             var client = Client;
             if (client == null) return new ShardPilotResult(false, "not_initialized", false);
-#if UNITY_ANDROID && !UNITY_EDITOR
+#if (UNITY_ANDROID || UNITY_IOS) && !UNITY_EDITOR
+#if UNITY_IOS
+            var result = client.BeginAppleAttribution(granted, choiceId, policyVersion, evidenceRef, confirmedAdult,
+                () => Client == client, AppleAttributionNative.Instance, out var next);
+#else
             var result = client.BeginPlayAttribution(granted, choiceId, policyVersion, evidenceRef, () => Client == client,
                 () => new ShardPilotPlayReferrer(), out var next);
+#endif
             if (!result.Success) return result;
             lock (Gate)
             {
                 if (client != _client) return new ShardPilotResult(false, "shutdown", false);
-                _playAttribution = next;
+                _attribution = next;
             }
             previous?.Stop();
             return result;
@@ -65,13 +85,29 @@ namespace ShardPilot
         internal ShardPilotResult BeginPlayAttribution(bool granted, string choiceId, string policyVersion, string evidenceRef,
             Func<bool> installed, Func<IPlayReferrerConnection> connect, out ShardPilotAttributionQueue work)
         {
+            return BeginAttribution(granted, choiceId, policyVersion, evidenceRef, installed, connect, null, out work);
+        }
+
+        internal ShardPilotResult BeginAppleAttribution(bool granted, string choiceId, string policyVersion, string evidenceRef,
+            bool confirmedAdult, Func<bool> installed, IAppleAttributionNative native, out ShardPilotAttributionQueue work)
+        {
             work = null;
-            if (!_config.PlayInstallReferrerEnabled) return new ShardPilotResult(false, "play_disabled", false);
+            if (!_config.AppleAttributionEnabled) return new ShardPilotResult(false, "apple_disabled", false);
+            if (granted && !confirmedAdult) return new ShardPilotResult(false, "apple_ineligible", false);
+            return BeginAttribution(granted, choiceId, policyVersion, evidenceRef, installed, null,
+                new AppleAttribution(native, _config.AppleConversionUpdatesEnabled), out work);
+        }
+
+        private ShardPilotResult BeginAttribution(bool granted, string choiceId, string policyVersion, string evidenceRef,
+            Func<bool> installed, Func<IPlayReferrerConnection> connect, AppleAttribution apple, out ShardPilotAttributionQueue work)
+        {
+            work = null;
+            if (apple == null && !_config.PlayInstallReferrerEnabled) return new ShardPilotResult(false, "play_disabled", false);
             if (_tokenManager != null || string.IsNullOrEmpty(_config.PublishableKey) ||
                 _config.Source != ShardPilotSource.Client || _consentConfiguredActorInvalid ||
                 string.IsNullOrWhiteSpace(_config.AnonymousId) || System.Text.Encoding.UTF8.GetByteCount(_config.AnonymousId) > 512 ||
                 !_config.IngestUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
-                return new ShardPilotResult(false, "play_scope_invalid", false);
+                return new ShardPilotResult(false, apple == null ? "play_scope_invalid" : "apple_scope_invalid", false);
             if (!ShardPilotAttributionWire.Reference(choiceId) || (granted && (!ShardPilotAttributionWire.Reference(policyVersion) || !ShardPilotAttributionWire.Reference(evidenceRef))))
                 return new ShardPilotResult(false, "attribution_choice_invalid", false);
             long epoch;
@@ -85,12 +121,12 @@ namespace ShardPilot
                         _consentState != ShardPilotConsentState.DeniedForcedMinor && !ConsentPurgeOwed));
             }
 
-            if (!current()) return new ShardPilotResult(false, "play_unavailable", false);
+            if (!current()) return new ShardPilotResult(false, apple == null ? "play_unavailable" : "apple_unavailable", false);
             var queue = new ShardPilotAttributionQueue(_config, _settingsStore, current, connect,
-                _httpSender ?? new ShardPilotUnityHttpRequestSender());
+                _httpSender ?? new ShardPilotUnityHttpRequestSender(), apple);
             if (!queue.Begin((granted ? "grant:" : "deny:") + choiceId, granted ? policyVersion : null, granted ? evidenceRef : null,
                 DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()))
-                return new ShardPilotResult(false, "play_storage_unavailable", true);
+                return new ShardPilotResult(false, apple == null ? "play_storage_unavailable" : "apple_storage_unavailable", true);
             work = queue;
             return ShardPilotResult.Ok;
         }

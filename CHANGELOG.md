@@ -1,7 +1,11 @@
 # Changelog
 
-## [0.21.2-alpha]
+## [0.22.0-alpha]
+
+### Added
+
+- In iOS development builds, you can test capturing an AdServices token in memory and sending conversion updates to Apple. Both options are off by default and require separate attribution permission. Keep them off in shipped apps. See the [Apple attribution preview](Documentation~/apple-attribution.md).
 
 ### Fixed
 
-- If the server hasn’t enabled attribution yet, the SDK keeps the Google Play install report pending. It retries and sends the report once the server accepts your choice, within 72 hours of the first permitted app open. You can still withdraw permission after that window closes.
+- If a player renews permission before the server accepts a Google Play install report, the SDK now retries that report even after an app restart. It keeps the original first-open ID and the 72-hour deadline from the first permitted open. Withdrawing permission still discards the pending report.

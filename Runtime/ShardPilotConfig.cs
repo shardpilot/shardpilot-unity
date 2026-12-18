@@ -363,6 +363,14 @@ namespace ShardPilot
         /// false. Enabling this alone never connects to the store or grants a purpose.</summary>
         public bool PlayInstallReferrerEnabled { get; set; }
 
+        /// <summary>Opt in to iOS attribution decisions and AdServices capture.
+        /// Off by default. This does not grant permission to collect.</summary>
+        public bool AppleAttributionEnabled { get; set; }
+
+        /// <summary>Enable only when this SDK is the app's sole conversion writer.
+        /// Requires AppleAttributionEnabled and an acknowledged attribution choice.</summary>
+        public bool AppleConversionUpdatesEnabled { get; set; }
+
         /// <summary>
         /// Hard cap on the number of spooled events (default 2000). When
         /// exceeded, the OLDEST entries are evicted first. Enforced on every
