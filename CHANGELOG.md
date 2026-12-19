@@ -1,11 +1,7 @@
 # Changelog
 
-## [0.22.0-alpha]
-
-### Added
-
-- In iOS development builds, you can test capturing an AdServices token in memory and sending conversion updates to Apple. Both options are off by default and require separate attribution permission. Keep them off in shipped apps. See the [Apple attribution preview](Documentation~/apple-attribution.md).
+## [0.22.1-alpha]
 
 ### Fixed
 
-- If a player renews permission before the server accepts a Google Play install report, the SDK now retries that report even after an app restart. It keeps the original first-open ID and the 72-hour deadline from the first permitted open. Withdrawing permission still discards the pending report.
+- Handled IL2CPP exceptions now keep their managed stack frames when the privacy filter would otherwise remove a recognized Unity method signature. The SDK retains the class and method and omits the namespace and arguments for those frames. If Unity supplies no usable frames, the report still shows the exception type.

@@ -403,6 +403,24 @@ namespace ShardPilot
         private static readonly string[] DisallowedPrefixes = {"player_", "user_", "customer_", "device_"};
         private static readonly Regex MapKeyPattern = new Regex("^[A-Za-z][A-Za-z0-9_.:-]{0,63}$");
 
+        // A qualified managed call can look like three dotted token segments.
+        // Recover only Type.Method from a stack signature. Keep the ordinary
+        // scrubber for the result, manual frames and every free-form field.
+        private static readonly Regex ManagedCall = new Regex(
+            @"\A(?:[A-Z][A-Za-z0-9_]*\.)+([A-Z][A-Za-z0-9_]*\.[A-Z][A-Za-z0-9_]*)" +
+            @" ?\([A-Za-z0-9_., +&\[\]\x60]*\)(?: \[0x[0-9A-Fa-f]+\])?\z");
+
+        internal static string ManagedStackFunction(string function)
+        {
+            if (function.Length > 1024 || !JwtPattern.IsMatch(function) || ContainsPrivateData(function))
+            {
+                return function;
+            }
+
+            var call = ManagedCall.Match(function);
+            return call.Success ? call.Groups[1].Value : function;
+        }
+
         public static ShardPilotCrashEvent Prepare(ShardPilotCrashEvent ev, IReadOnlyList<ShardPilotBreadcrumb> fallbackBreadcrumbs)
         {
             var copy = Clone(ev);
@@ -768,6 +786,11 @@ namespace ShardPilot
                 return false;
             }
 
+            return ContainsPrivateData(value) || JwtPattern.IsMatch(value);
+        }
+
+        private static bool ContainsPrivateData(string value)
+        {
             if (value.IndexOf('@') >= 0)
             {
                 return true;
@@ -782,7 +805,7 @@ namespace ShardPilot
                 }
             }
 
-            return Ipv4Pattern.IsMatch(value) || ContainsIpv6(value) || JwtPattern.IsMatch(value);
+            return Ipv4Pattern.IsMatch(value) || ContainsIpv6(value);
         }
 
         private static bool ContainsIpv6(string value)
@@ -823,6 +846,7 @@ namespace ShardPilot
                 var frame = ParseLine(lines[i]);
                 if (frame != null)
                 {
+                    frame.Function = ShardPilotCrashSanitizer.ManagedStackFunction(frame.Function);
                     result.Add(frame);
                 }
             }
