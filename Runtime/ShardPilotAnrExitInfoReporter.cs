@@ -116,6 +116,7 @@ namespace ShardPilot
                     records = null;
                 }
 
+                using var snapshot = records as IDisposable;
                 if (records == null || records.Count == 0)
                 {
                     return;
@@ -958,6 +959,7 @@ namespace ShardPilot
                     records = null;
                 }
 
+                using var snapshot = records as IDisposable;
                 // Identity fields only — by contract the providers
                 // (description, trace) stay uninvoked on this path. The
                 // range check EXCLUDES an out-of-range record: a

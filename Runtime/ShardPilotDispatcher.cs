@@ -1125,7 +1125,7 @@ namespace ShardPilot
                     }
                     else
                     {
-                        clients[i].PersistPendingEvents();
+                        clients[i].PersistAndDrainOnPause();
                     }
                 }
                 catch

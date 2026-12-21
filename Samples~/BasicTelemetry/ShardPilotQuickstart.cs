@@ -17,31 +17,37 @@ public sealed class ShardPilotQuickstart : MonoBehaviour
         });
     }
 
-    private void Start()
+    private bool analyticsReady;
+
+    // A configured crash key enables crash reporting separately. To opt out,
+    // call ShardPilotSdk.SetCrashReportingEnabled(false). Forced-minor denial
+    // suppresses crash capture. Ordinary denial omits analytics context.
+    //
+    // Call this from the consent UI for both acceptance and withdrawal.
+    // A refusal keeps this sample inactive. Warnings can accompany an
+    // applied decision and report work such as a pending receipt write.
+    public void OnAnalyticsConsentChanged(bool granted)
     {
-        // CONSENT-FIRST: analytics starts gated and nothing is tracked,
-        // buffered, or sent until the player grants. In a real game, call
-        // SetConsent(true) from your consent dialog's accept handler (the
-        // decision persists, so ask once); SetConsent(false) records a
-        // denial. A configured crash key enables crash reporting; opt out
-        // via ShardPilotSdk.SetCrashReportingEnabled(false). Forced-minor
-        // denial suppresses capture; ordinary denial omits analytics context.
-        // Every overload reports whether the decision applied. A refusal
-        // leaves analytics gated; durability warnings keep retrying but must
-        // be surfaced when losing the receipt on exit is unacceptable.
-        var consent = ShardPilotSdk.SetConsent(ShardPilotConsentDecision.Granted);
-        if (!consent.Success)
+        var consent = ShardPilotSdk.SetConsent(granted);
+        foreach (var warning in consent.Warnings)
         {
-            Debug.LogWarning("ShardPilot: consent decision refused (" + consent.Error + ").");
+            Debug.LogWarning("ShardPilot: consent warning (" + warning + ").");
+        }
+
+        if (!consent.Success || !granted)
+        {
+            analyticsReady = false;
+            if (!consent.Success)
+            {
+                Debug.LogWarning("ShardPilot: consent decision refused (" + consent.Error + ").");
+            }
             return;
         }
 
-        foreach (var warning in consent.Warnings)
-        {
-            Debug.LogWarning("ShardPilot: consent decision applied with warning (" + warning + ").");
-        }
+        if (analyticsReady) return;
+        analyticsReady = ShardPilotSdk.SessionStart();
+        if (!analyticsReady) return;
 
-        ShardPilotSdk.SessionStart();
         ShardPilotSdk.Track("app.screen_view", new Dictionary<string, object>
         {
             {"screen_name", "main_menu"}

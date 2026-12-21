@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Net.Http;
@@ -40,44 +41,61 @@ namespace ShardPilot
             return reply;
         }
 
+        private delegate void Completion(int id, int status, IntPtr tag, int tagSize, int retry, IntPtr body, int size);
+        private static readonly Completion OnComplete = Complete;
+        private static readonly Dictionary<int, Pending> Requests = new Dictionary<int, Pending>();
+        private static int nextId;
+
+        private sealed class Pending
+        {
+            internal readonly int Limit;
+            internal readonly TaskCompletionSource<(ShardPilotHttpResponse, byte[])> Result =
+                new TaskCompletionSource<(ShardPilotHttpResponse, byte[])>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            internal Pending(int limit) { Limit = limit; }
+        }
+
         internal static async Task<(ShardPilotHttpResponse Reply, byte[] Bytes)> Browser(string url, string bearer,
             string etag, int timeout, int limit, CancellationToken stop)
         {
-            var result = new ShardPilotHttpResponse { TransportError = true };
-            var timer = System.Diagnostics.Stopwatch.StartNew();
-            var id = ShardPilotPromoStart(url, bearer ?? "", etag ?? "", timeout, limit);
+            if (stop.IsCancellationRequested) return (new ShardPilotHttpResponse { TransportError = true }, null);
+            // The WebGL player dispatches both the fetch and its callback on the main thread.
+            int id;
+            do { id = unchecked(++nextId); } while (Requests.ContainsKey(id));
+            var pending = new Pending(limit);
+            Requests.Add(id, pending);
             try
             {
-                var buffer = new byte[limit + 180];
-                while (!stop.IsCancellationRequested && timer.ElapsedMilliseconds <= (long)timeout + 250)
-                {
-                    var count = ShardPilotPromoRead(id, buffer, buffer.Length);
-                    if (count < 0) break;
-                    if (count == 0) { await Task.Yield(); continue; }
-                    var end = -1;
-                    for (var i = 0; i != 3; i++)
-                    {
-                        end = Array.IndexOf(buffer, (byte)'\n', end + 1, count - end - 1);
-                        if (end < 0) break;
-                    }
-                    if (end < 0) break;
-                    var fields = Encoding.ASCII.GetString(buffer, 0, end).Split('\n');
-                    if (fields.Length != 3 || !int.TryParse(fields[0], out var status)) break;
-                    result.StatusCode = status;
-                    result.ETag = fields[1];
-                    result.TransportError = status == 0;
-                    if (int.TryParse(fields[2], out var retry) && retry > 0) result.RetryAfterSeconds = retry;
-                    var bytes = new byte[count - end - 1];
-                    Buffer.BlockCopy(buffer, end + 1, bytes, 0, bytes.Length);
-                    return (result, bytes);
-                }
+                ShardPilotPromoStart(url, bearer ?? "", etag ?? "", timeout, limit, id, OnComplete);
+                using (stop.Register(() => ShardPilotPromoStop(id)))
+                    return await pending.Result.Task;
             }
-            finally { ShardPilotPromoStop(id); }
-            return (result, null);
+            finally { Requests.Remove(id); }
         }
 
-        [DllImport("__Internal")] private static extern int ShardPilotPromoStart(string url, string bearer, string etag, int timeout, int limit);
-        [DllImport("__Internal")] private static extern int ShardPilotPromoRead(int id, [Out] byte[] data, int capacity);
+        [AOT.MonoPInvokeCallback(typeof(Completion))]
+        private static void Complete(int id, int status, IntPtr tag, int tagSize, int retry, IntPtr body, int size)
+        {
+            if (!Requests.TryGetValue(id, out var pending)) return;
+            var reply = new ShardPilotHttpResponse { TransportError = true };
+            byte[] bytes = null;
+            try
+            {
+                // The browser owns both pointers only for the duration of this callback.
+                if (status == 0 || tagSize < 0 || tagSize > 128 || size < 0 || size > pending.Limit) return;
+                bytes = new byte[size];
+                if (size != 0) Marshal.Copy(body, bytes, 0, size);
+                reply.ETag = tagSize == 0 ? "" : Marshal.PtrToStringAnsi(tag, tagSize);
+                reply.RetryAfterSeconds = retry;
+                reply.StatusCode = status;
+                reply.TransportError = false;
+            }
+            catch (Exception) { bytes = null; }
+            finally { pending.Result.TrySetResult((reply, bytes)); }
+        }
+
+        [DllImport("__Internal")] private static extern void ShardPilotPromoStart(string url, string bearer,
+            string etag, int timeout, int limit, int id, Completion callback);
         [DllImport("__Internal")] private static extern void ShardPilotPromoStop(int id);
 #else
         private static async Task<ShardPilotHttpResponse> Get(ShardPilotHttpRequest request)

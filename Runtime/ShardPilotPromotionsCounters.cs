@@ -4,6 +4,7 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Threading;
 
 namespace ShardPilot
 {
@@ -12,12 +13,21 @@ namespace ShardPilot
         private const int MaxRows = 1024;
         internal readonly string Scope;
         private readonly string _file;
-        private readonly Dictionary<string, long> _session = new Dictionary<string, long>(StringComparer.Ordinal);
         private readonly Dictionary<string, Row> _rows = new Dictionary<string, Row>(StringComparer.Ordinal);
-        private readonly Dictionary<string, Row> _unpersistedRows = new Dictionary<string, Row>(StringComparer.Ordinal);
         private bool _granted, _started, _returning, _purgeOwed, _child;
-        private bool _visitedPlacement, _visitedInEarlierSession;
-        private long _interstitials;
+
+        // Only selection touches the dictionaries. Session publication swaps the
+        // whole state without taking the selection lock or waiting for storage.
+        private sealed class SessionCaps
+        {
+            internal readonly Dictionary<string, long> Seen = new Dictionary<string, long>(StringComparer.Ordinal);
+            internal readonly Dictionary<string, Row> Unpersisted = new Dictionary<string, Row>(StringComparer.Ordinal);
+            internal long Interstitials;
+            internal volatile bool Visited;
+            internal bool VisitedEarlier;
+        }
+
+        private SessionCaps _session = new SessionCaps();
 
         private struct Row
         {
@@ -59,27 +69,35 @@ namespace ShardPilot
             _child = child;
         }
 
-        internal void StartSession()
+        internal Action StartSession(bool provisional = false)
         {
-            _visitedInEarlierSession |= _visitedPlacement;
-            _visitedPlacement = false;
-            _session.Clear();
-            _interstitials = 0;
-            _unpersistedRows.Clear();
+            var next = new SessionCaps();
+            SessionCaps previous;
+            do
+            {
+                previous = Volatile.Read(ref _session);
+                next.VisitedEarlier = previous.VisitedEarlier || previous.Visited;
+            } while (!ReferenceEquals(Interlocked.CompareExchange(ref _session, next, previous), previous));
+
+            if (!provisional) return null;
+            return () => Interlocked.CompareExchange(ref _session, previous, next);
         }
 
-        internal bool Allows(ShardPilotPromotionCard card, DateTimeOffset now, bool child)
+        internal bool Allows(ShardPilotPromotionCard card, DateTimeOffset now, bool child) =>
+            Allows(Volatile.Read(ref _session), card, now, child);
+
+        private bool Allows(SessionCaps caps, ShardPilotPromotionCard card, DateTimeOffset now, bool child)
         {
             if (card.Kind == "shelf") return true;
-            _visitedPlacement = true;
+            caps.Visited = true;
             ObserveChild(child);
-            if (!Begin() || (!_granted && card.Kind == "interstitial" && _interstitials != 0)) return false;
+            if (!Begin() || (!_granted && card.Kind == "interstitial" && caps.Interstitials != 0)) return false;
             var elapsed = now.UtcDateTime.Ticks;
             var day = now.Date.Ticks;
-            var placement = Lookup("place", card.Placement, day);
-            var promotion = Lookup("promo", card.Promotion, day);
-            _session.TryGetValue(card.Placement, out var seen);
-            return (card.PlacementCaps["skip_first_session"] is bool skip && (!skip || _returning || _visitedInEarlierSession)) &&
+            var placement = Lookup(caps, "place", card.Placement, day);
+            var promotion = Lookup(caps, "promo", card.Promotion, day);
+            caps.Seen.TryGetValue(card.Placement, out var seen);
+            return (card.PlacementCaps["skip_first_session"] is bool skip && (!skip || _returning || caps.VisitedEarlier)) &&
                 Below(seen, card.PlacementCaps["per_session"]) && Below(placement.Count(day), card.PlacementCaps["per_day"]) &&
                 Waited(elapsed, placement.Shown, (long)card.PlacementCaps["minimum_gap_minutes"], TimeSpan.TicksPerMinute) &&
                 Below(promotion.Count(day), card.Caps["per_day"]) && Below(promotion.Total, card.Caps["lifetime"]) &&
@@ -90,10 +108,12 @@ namespace ShardPilot
         {
             if (card.Kind == "shelf") return true;
             ObserveChild(child);
-            if (!(click ? Begin() : Allows(card, now, child))) return false;
+            // Admission and the increment must use the same session.
+            var caps = Volatile.Read(ref _session);
+            if (!(click ? Begin() : Allows(caps, card, now, child))) return false;
             var placementKey = ShardPilotPromotionsCache.ScopeKey("place", card.Placement);
             var promoKey = ShardPilotPromotionsCache.ScopeKey("promo", card.Promotion);
-            var rows = _granted ? _rows : _unpersistedRows;
+            var rows = _granted ? _rows : caps.Unpersisted;
             var additions = rows.ContainsKey(promoKey) ? 0 : 1;
             if (!click && !rows.ContainsKey(placementKey)) additions++;
             if (rows.Count + additions > MaxRows) return false;
@@ -106,19 +126,19 @@ namespace ShardPilot
                 placement.Show(now.Date.Ticks, elapsed);
                 promotion.Show(now.Date.Ticks, elapsed);
                 rows[placementKey] = placement;
-                _session.TryGetValue(card.Placement, out var seen);
-                _session[card.Placement] = seen + 1;
-                if (card.Kind == "interstitial") _interstitials++;
+                caps.Seen.TryGetValue(card.Placement, out var seen);
+                caps.Seen[card.Placement] = seen + 1;
+                if (card.Kind == "interstitial") caps.Interstitials++;
             }
             rows[promoKey] = promotion;
             return !_granted || Persist();
         }
 
-        private Row Lookup(string kind, string key, long day)
+        private Row Lookup(SessionCaps caps, string kind, string key, long day)
         {
             var digest = ShardPilotPromotionsCache.ScopeKey(kind, key);
             _rows.TryGetValue(digest, out var saved);
-            _unpersistedRows.TryGetValue(digest, out var session);
+            caps.Unpersisted.TryGetValue(digest, out var session);
             return new Row
             {
                 Day = day,

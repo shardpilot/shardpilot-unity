@@ -1,0 +1,16 @@
+fileFormatVersion: 2
+guid: e5385e74b634434faac3f86ca4a585a3
+PluginImporter:
+  externalObjects: {}
+  serializedVersion: 2
+  platformData:
+  - first:
+      Any:
+    second:
+      enabled: 0
+      settings: {}
+  - first:
+      Android: Android
+    second:
+      enabled: 1
+      settings: {}

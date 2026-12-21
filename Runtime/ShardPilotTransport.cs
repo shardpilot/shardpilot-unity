@@ -13,6 +13,7 @@ namespace ShardPilot
         public string Endpoint { get; set; }
         public string ApiKey { get; set; }
         public string Payload { get; set; }
+        internal bool BackgroundDrain;
 
         public TimeSpan Timeout { get; set; }
 
@@ -165,7 +166,7 @@ namespace ShardPilot
         public bool Retryable { get; private set; }
     }
 
-    internal sealed class ShardPilotUnityWebRequestTransport : IShardPilotTransport, IShardPilotFinalSendGate
+    internal sealed partial class ShardPilotUnityWebRequestTransport : IShardPilotTransport, IShardPilotFinalSendGate
     {
         /// <summary>
         /// The request header carrying the batch's declared envelope-schema-set
@@ -201,7 +202,10 @@ namespace ShardPilot
             request.DeliveryEvidenceKnown = true;
             request.DefinitelyNotDelivered = true;
             var completion = new TaskCompletionSource<ShardPilotBatchResult>(TaskCreationOptions.RunContinuationsAsynchronously);
-            _dispatcher.Run(Publish(request, _compression, completion, cancellationToken), () => completion.TrySetCanceled());
+            if (request.BackgroundDrain && PausePost != null)
+                return PublishOnPause(request, completion, cancellationToken);
+            _dispatcher.Run(Publish(request, _compression, completion, cancellationToken,
+                (compress, attempt) => Send(request, compress, attempt, cancellationToken)), () => completion.TrySetCanceled());
             return completion.Task;
         }
 
@@ -212,16 +216,17 @@ namespace ShardPilot
         /// the transport-error arm exists (WebGL preflight) and why it is
         /// probationary.
         /// </summary>
-        private static IEnumerator Publish(
+        private static IEnumerator<T> Publish<T>(
             ShardPilotTransportRequest request,
             ShardPilotCompressionPolicy compression,
             TaskCompletionSource<ShardPilotBatchResult> completion,
-            CancellationToken cancellationToken)
+            CancellationToken cancellationToken,
+            Func<bool, ShardPilotPublishAttempt, T> send)
         {
             var compress = compression != null && compression.ShouldCompress;
             var attempt = new ShardPilotPublishAttempt();
 
-            yield return Send(request, compress, attempt, cancellationToken);
+            yield return send(compress, attempt);
 
             if (attempt.Canceled)
             {
@@ -289,7 +294,7 @@ namespace ShardPilot
             }
 
             var retry = new ShardPilotPublishAttempt();
-            yield return Send(request, false, retry, cancellationToken);
+            yield return send(false, retry);
 
             if (retry.Canceled)
             {

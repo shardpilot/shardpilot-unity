@@ -77,10 +77,7 @@ namespace ShardPilot
             lock (_gate) _counters.SetConsent(granted, child);
         }
 
-        internal void StartSession()
-        {
-            lock (_gate) _counters.StartSession();
-        }
+        internal Action StartSession(bool provisional = false) => _counters.StartSession(provisional);
 
         internal bool IsPromotionReady(string store, string placement, ShardPilotPromotionContext context)
         {

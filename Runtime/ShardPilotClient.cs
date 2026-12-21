@@ -95,6 +95,10 @@ namespace ShardPilot
 
         // Last intake sequence handed out. Guarded by _gate.
         private long _intakeSequence;
+        private long _firstDeliveryThrough;
+#if !UNITY_WEBGL || UNITY_EDITOR
+        private long _backgroundDrainThrough = -1;
+#endif
         private readonly object _gate = new object();
 
         /// <summary>
@@ -528,6 +532,10 @@ namespace ShardPilot
             public object NonObjectionOrigin;
             public bool OriginCaptured;
             public DateTime StartedAtUtc;
+            public long? ActiveSinceTicks;
+            public long ActiveTicks;
+            public bool BackgroundReported;
+            public bool DeliveryStarted;
             public DateTime LatestAcceptedTimestampUtc;
             public DateTime AutomaticEndUtc;
 
@@ -3016,7 +3024,7 @@ namespace ShardPilot
             var promotions = _promotions;
             var deviceOnly = promotions != null && !AnalyticsAdmissionCurrent();
             var accepted = StartSession(sessionId, props, null, true);
-            if (accepted || deviceOnly) promotions?.Selection.StartSession();
+            if (!accepted && deviceOnly) promotions?.Selection.StartSession();
             return accepted;
         }
 
@@ -3059,8 +3067,9 @@ namespace ShardPilot
             var accepted = false;
             try
             {
-                accepted = EnqueuePrepared(prepared, true, provisional =>
+                accepted = EnqueuePrepared(prepared, true, overflow =>
                 {
+                    var provisional = overflow != null;
                     var renewalStake = 0L;
                     // The whole session-start transition — the experiments
                     // renewal INCLUDED — runs in the commit's own gate hold,
@@ -3115,6 +3124,13 @@ namespace ShardPilot
                     lifecycle = new SessionLifecycle(_sessionState.OwesStart,
                         provisional ? Thread.CurrentThread.ManagedThreadId : 0, !provisional)
                         { StartedAtUtc = prepared.TimestampUtc };
+                    // Publish the explicit rollover before the id. An impression
+                    // during disk I/O must survive a successful replacement.
+                    if (replaceOpenSession && _promotions != null)
+                    {
+                        var undo = _promotions.Selection.StartSession(provisional);
+                        if (provisional) overflow.UndoPromotionSession = undo;
+                    }
                     _sessionState = new SessionState(
                         normalizedSessionId, prepared.SessionSequence, false, lifecycle);
 
@@ -3563,6 +3579,11 @@ namespace ShardPilot
                             // A provisional replacement of the paused session is in
                             // flight. Its rollback settles what this resume decides.
                             _sessionPause.RacedResumeEndUtc = ExpiredPauseEndLocked(_sessionPause);
+                        }
+                        if (_sessionPause != null && ReferenceEquals(_sessionPause.Lifecycle, _sessionState.Lifecycle))
+                        {
+                            _sessionPause.Lifecycle.ActiveSinceTicks = _monotonicTicks();
+                            _sessionPause.Lifecycle.BackgroundReported = false;
                         }
                         _sessionPause = null;
                         _backgroundedAtUtc = default(DateTime);
@@ -5006,21 +5027,22 @@ namespace ShardPilot
         }
 
         /// <summary><paramref name="onEnqueued"/> commits the caller's
-        /// session transition; its argument says whether the commit is
-        /// PROVISIONAL (the overflow-to-spool path — acceptance still
-        /// pending, a refused append rolls the mutation back) or final (the
-        /// queued path — acceptance certain). Its return value is the
+        /// session transition. Its argument is the provisional append context
+        /// for overflow, or null for final queue admission. Its return value is the
         /// experiments-renewal STAKE the provisional commit staged (0 =
         /// none): the overflow context carries it so the append verdict
         /// settles exactly the stage this operation owns.</summary>
-        private bool EnqueuePrepared(ShardPilotEvent prepared, bool attachCurrentSession, Func<bool, long> onEnqueued,
+        private bool EnqueuePrepared(ShardPilotEvent prepared, bool attachCurrentSession, Func<OverflowContext, long> onEnqueued,
             SessionState owedSession = null, long? expectedConsentEpoch = null, ShardPilotEvent replacementEnd = null,
-            bool closing = false, Action<string> refusal = null)
+            bool closing = false, Action<string> refusal = null, SessionPause pause = null)
         {
             OverflowContext overflow = null;
             ShardPilotEvent replacedEnd = null;
             lock (_gate)
             {
+                if (pause != null && (!ReferenceEquals(pause, _sessionPause) ||
+                    !ReferenceEquals(pause.Lifecycle, _sessionState.Lifecycle) ||
+                    pause.Lifecycle.BackgroundReported || string.IsNullOrEmpty(_sessionState.Id))) return false;
                 if ((owedSession != null && !WaitForSessionStartLocked()) || (IntakeClosed && !closing))
                 {
                     return false;
@@ -5124,7 +5146,7 @@ namespace ShardPilot
                     _sessionState = attached;
                     if (onEnqueued != null)
                     {
-                        overflow.RenewalStake = onEnqueued(true);
+                        overflow.RenewalStake = onEnqueued(overflow);
                     }
 
                     overflow.SessionAfter = _sessionState;
@@ -5164,7 +5186,7 @@ namespace ShardPilot
                     _queue.Enqueue(prepared);
                     if (onEnqueued != null)
                     {
-                        onEnqueued(false);
+                        onEnqueued(null);
                     }
                     // A claimed end carries a historical ID. Even if a replacement
                     // reuses that ID, the end cannot advance its timestamp history.
@@ -5556,6 +5578,7 @@ namespace ShardPilot
 
             if (ReferenceEquals(_sessionState, context.SessionAfter))
             {
+                context.UndoPromotionSession?.Invoke();
                 _sessionState = context.SessionBefore;
 
                 // A refused replacement also never ended the replaced session:
@@ -5653,6 +5676,7 @@ namespace ShardPilot
             public long CrashEpochBefore;
             public SessionState SessionBefore;
             public SessionState SessionAfter;
+            public Action UndoPromotionSession;
             public SessionLifecycle EventLifecycle;
 
             /// <summary>The end of the session a provisional start replaces,
@@ -5685,8 +5709,44 @@ namespace ShardPilot
                 ? _sessionState.Lifecycle : null;
         }
 
+        private IEnumerator DispatchFirstEvent(long through)
+        {
+            lock (_gate)
+            {
+                if (IntakeClosed) yield break;
+                Interlocked.Exchange(ref _firstDeliveryThrough, through);
+            }
+            WakeWorker();
+            yield break;
+        }
+
+        private bool FirstDeliveryDue(List<ShardPilotEvent> batch)
+        {
+            // Restored envelopes have no intake sequence and retain their
+            // replay schedule. Later events cannot inherit this wake.
+            return batch.Count > 0 && batch[0].IntakeSequence > 0 &&
+                batch[0].IntakeSequence <= Interlocked.Read(ref _firstDeliveryThrough);
+        }
+
         private void RecordSessionAcceptanceLocked(ShardPilotEvent ev, SessionLifecycle lifecycle)
         {
+            if (lifecycle != null)
+            {
+                if (!lifecycle.ActiveSinceTicks.HasValue && _backgroundedAtUtc == default(DateTime))
+                    lifecycle.ActiveSinceTicks = _monotonicTicks();
+                // Let the current game callback finish its admissions and
+                // consent changes before the first automatic send. The
+                // pause path can still send if no further frame runs.
+                if (!lifecycle.DeliveryStarted && _config.Source == ShardPilotSource.Client)
+                {
+                    lifecycle.DeliveryStarted = true;
+                    // A single event already fills a one-event batch. Its
+                    // worker queues the transport directly on the dispatcher.
+                    if (_config.BatchSize > 1)
+                        _fetchCallbackHost.Run(DispatchFirstEvent(ev.IntakeSequence));
+                }
+                if (ev.Name == "app.backgrounded") lifecycle.BackgroundReported = true;
+            }
             if (lifecycle != null && !lifecycle.OriginCaptured)
             { lifecycle.OriginCaptured = true; lifecycle.NonObjectionOrigin = ev.NonObjectionOrigin; }
             if (lifecycle != null && ev.TimestampUtc > lifecycle.LatestAcceptedTimestampUtc)
@@ -5705,6 +5765,11 @@ namespace ShardPilot
                 (_sessionPause == null || !ReferenceEquals(_sessionPause.Lifecycle, lifecycle)))
             {
                 _sessionPause = new SessionPause(lifecycle, _utcNow(), _monotonicTicks());
+                if (lifecycle.ActiveSinceTicks.HasValue)
+                {
+                    lifecycle.ActiveTicks += Math.Max(0L, _sessionPause.SinceMonotonicTicks - lifecycle.ActiveSinceTicks.Value);
+                    lifecycle.ActiveSinceTicks = null;
+                }
             }
         }
 
@@ -13438,6 +13503,50 @@ namespace ShardPilot
             PersistPendingEventsCore();
         }
 
+        // Run after pause subscribers so a host-provided background event
+        // wins. The commit rechecks the same pause and consent generation.
+        private void RecordBackgroundIfNeeded()
+        {
+            SessionPause pause;
+            long epoch;
+            long seconds;
+            lock (_gate)
+            {
+                pause = _sessionPause;
+                if (pause == null || IntakeClosed || !AnalyticsAdmittedLocked ||
+                    _config.Source != ShardPilotSource.Client || _sessionState.OwesStart ||
+                    pause.Lifecycle.BackgroundReported || !ReferenceEquals(pause.Lifecycle, _sessionState.Lifecycle))
+                    return;
+                epoch = _consentDenialEpoch;
+                seconds = pause.Lifecycle.ActiveTicks / System.Diagnostics.Stopwatch.Frequency;
+            }
+            var prepared = PrepareEvent(new ShardPilotEvent
+            {
+                Name = "app.backgrounded",
+                TimestampUtc = pause.SinceUtc,
+                Props = new Dictionary<string, object> { { "active_seconds", seconds } }
+            });
+            prepared.NonObjectionOrigin = pause.Lifecycle.NonObjectionOrigin;
+            EnqueuePrepared(prepared, true, null, expectedConsentEpoch: epoch, pause: pause);
+        }
+
+        // Use the automatic worker path. A public flush can bypass Retry-After
+        // and would also wait for crash sends unrelated to this pause.
+        internal void PersistAndDrainOnPause()
+        {
+            try { RecordBackgroundIfNeeded(); }
+            catch (Exception ex) { SafeLog("shardpilot background event skipped: {0}", ex.Message); }
+            PersistPendingEvents();
+#if !UNITY_WEBGL || UNITY_EDITOR
+            lock (_gate)
+            {
+                if (IntakeClosed || !AnalyticsAdmittedLocked || _backgroundedAtUtc == default(DateTime)) return;
+                _backgroundDrainThrough = _intakeSequence;
+            }
+            WakeWorker();
+#endif
+        }
+
         /// <summary>What a persist barrier left of the undelivered remnant.</summary>
         private enum PersistOutcome
         {
@@ -16280,6 +16389,16 @@ namespace ShardPilot
                             partialBatchDeadline = DateTime.MinValue;
                         }
 
+                        // Keep the wake through all full batches and the final
+                        // partial batch. Arrival after the snapshot must not
+                        // shorten the next foreground batch's interval.
+                        if (_backgroundDrainThrough >= 0)
+                        {
+                            if (batch.Count == 0 || batch[0].IntakeSequence > _backgroundDrainThrough)
+                                _backgroundDrainThrough = -1;
+                            else
+                                publishImmediately = true;
+                        }
                         requests = TakeFlushRequestsLocked(out freshFlush);
                         if (requests != null)
                         {
@@ -16589,7 +16708,7 @@ namespace ShardPilot
                         continue;
                     }
 
-                    if (batch.Count >= _config.BatchSize)
+                    if (batch.Count >= _config.BatchSize || FirstDeliveryDue(batch))
                     {
                         ObserveBenchPublish(false);
                         publishImmediately = false;
@@ -16970,7 +17089,8 @@ namespace ShardPilot
                     }
 
                     // A held flush retries the batch with its own drain.
-                    if (batch.Count >= _config.BatchSize && DateTime.UtcNow >= backoffUntil && _heldFlushes.Count == 0)
+                    if ((batch.Count >= _config.BatchSize || FirstDeliveryDue(batch))
+                        && DateTime.UtcNow >= backoffUntil && _heldFlushes.Count == 0)
                     {
                         var result = ShardPilotResult.Ok;
                         yield return PublishCurrentBatchCoroutine(batch, consentEpoch, value => result = value);
@@ -17460,6 +17580,9 @@ namespace ShardPilot
             lock (_gate)
             {
                 if (consentEpoch.Value != _consentDenialEpoch) return null;
+#if !UNITY_WEBGL || UNITY_EDITOR
+                request.BackgroundDrain = batch.Count != 0 && batch[0].IntakeSequence <= _backgroundDrainThrough;
+#endif
                 if (handoff != null)
                 {
                     handoff.Handed = true;

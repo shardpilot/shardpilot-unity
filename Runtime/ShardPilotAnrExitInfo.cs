@@ -111,7 +111,8 @@ namespace ShardPilot
         /// below the high-water mark forever). Enumeration must stay
         /// cheap: identity fields plus LAZY description/trace providers —
         /// no free text and no stream is materialized by the read itself.
-        /// Empty on any failure.
+        /// Empty on any failure. If the list implements IDisposable, the caller
+        /// owns it until all lazy reads for the pass are complete.
         /// </summary>
         List<ShardPilotAeiExitRecord> ReadExitRecords();
     }
@@ -837,161 +838,12 @@ namespace ShardPilot
         }
 
         /// <summary>
-        /// Bounded line-by-line trace accumulation — the ONE algorithm the
-        /// JNI reader runs on devices and the headless suite exercises with
-        /// fake line feeds. Every line is capped to the REMAINING byte
-        /// budget BEFORE it is appended, so a single pathological
-        /// multi-megabyte dump line can never be RETAINED past
-        /// <paramref name="maxBytes"/> (<see cref="BoundRawText"/> trimming
-        /// after the fact is the wire-side cap, not an allocation cap). On
-        /// the line that crosses the budget, the in-budget prefix is kept
-        /// plus AT MOST ONE more character (a surrogate pair moves whole,
-        /// so at most 4 bytes past the cap): that deliberate one-char
-        /// overshoot is the truncation signal the reporter's existing
-        /// derived flag (<c>BoundRawText(text).Length &lt; text.Length</c>)
-        /// keys on, and <see cref="BoundRawText"/> trims it back off the
-        /// wire. The rest of the crossing line and the rest of the stream
-        /// are DISCARDED unread. Streams that fit the budget come back
-        /// verbatim (each line + '\n'), byte-identical to an unbounded
-        /// accumulation. Null for an empty stream; a throw from
-        /// <paramref name="readNextLine"/> propagates — the platform reader
-        /// owns stream-failure handling (any failure is the degraded
-        /// metadata-only shape).
-        /// </summary>
-        public static string ReadBoundedTraceText(Func<string> readNextLine, int maxBytes)
-        {
-            if (readNextLine == null || maxBytes <= 0)
-            {
-                return null;
-            }
-
-            var builder = new StringBuilder();
-            var bytes = 0;
-            while (bytes <= maxBytes)
-            {
-                var line = readNextLine();
-                if (line == null)
-                {
-                    break;
-                }
-
-                var lineBytes = Encoding.UTF8.GetByteCount(line);
-                if (bytes + lineBytes + 1 <= maxBytes)
-                {
-                    builder.Append(line);
-                    builder.Append('\n');
-                    bytes += lineBytes + 1;
-                    continue;
-                }
-
-                // This line (or its terminating '\n') crosses the budget:
-                // keep the prefix that fits plus the one-char truncation
-                // signal, then stop — nothing more is pulled from the
-                // stream.
-                var keep = LongestUtf8PrefixLength(line, maxBytes - bytes);
-                builder.Append(line, 0, keep);
-                if (keep < line.Length)
-                {
-                    var signalChars =
-                        char.IsHighSurrogate(line[keep]) && keep + 1 < line.Length ? 2 : 1;
-                    builder.Append(line, keep, signalChars);
-                }
-                else
-                {
-                    builder.Append('\n');
-                }
-
-                break;
-            }
-
-            return builder.Length == 0 ? null : builder.ToString();
-        }
-
-        /// <summary>
-        /// The chunk granularity of the bounded tombstone read: the most
-        /// bytes one pump call may be asked to move. Each request is
-        /// additionally budgeted to the remaining cap allowance inside
-        /// <see cref="ReadBoundedTombstoneBytes"/>, so the constant only
-        /// sizes the transfer buffer (a full 4 MiB read costs ~64 pump
-        /// calls; the accumulator never holds more than maxBytes + 1).
-        /// </summary>
-        public const int TombstoneReadChunkBytes = 64 * 1024;
-
-        /// <summary>
-        /// Bounded chunked tombstone-byte accumulation — the ONE loop the
-        /// JNI reader runs on devices and the headless suite drives with
-        /// fakes (the binary sibling of <see cref="ReadBoundedTraceText"/>).
-        /// Reads AT MOST <paramref name="maxBytes"/> + 1 bytes total: every
-        /// <paramref name="readChunkIntoAccumulator"/> call is budgeted to
-        /// the remaining allowance (never more than
-        /// <see cref="TombstoneReadChunkBytes"/> at once), and the FIRST
-        /// byte past the cap classifies the stream
-        /// <see cref="ShardPilotAeiTombstoneRead.OverCap"/> and STOPS — the
-        /// rest of an over-cap dump is never drained into the accumulator
-        /// (a multi-megabyte tombstone must not be fully buffered on the
-        /// next-launch pass just to be skipped), and
-        /// <paramref name="materializeAccumulated"/> is never invoked for
-        /// it, so over-cap bytes are neither copied out nor marshalled. An
-        /// EOF within the cap materializes the accumulated bytes exactly
-        /// once; an empty stream is null — the missing-stream degraded
-        /// shape. A throw from either delegate propagates — the platform
-        /// reader owns stream-failure handling (any failure is the degraded
-        /// metadata-only shape). A pump that CLAIMS more than it was asked
-        /// for still counts in full, so an ill-behaved reader classifies
-        /// over-cap rather than smuggling past the budget (the reporter
-        /// re-asserts the cap on the materialized bytes besides).
-        /// </summary>
-        public static ShardPilotAeiTombstoneRead ReadBoundedTombstoneBytes(
-            Func<int, int> readChunkIntoAccumulator,
-            Func<byte[]> materializeAccumulated,
-            int maxBytes)
-        {
-            if (readChunkIntoAccumulator == null || maxBytes <= 0)
-            {
-                return null;
-            }
-
-            var allowance = (long)maxBytes + 1;
-            long total = 0;
-            while (total < allowance)
-            {
-                var budget = allowance - total;
-                var request = budget < TombstoneReadChunkBytes ? (int)budget : TombstoneReadChunkBytes;
-                var read = readChunkIntoAccumulator(request);
-                if (read <= 0)
-                {
-                    break;
-                }
-
-                total += read;
-            }
-
-            if (total == 0)
-            {
-                return null;
-            }
-
-            if (total > maxBytes)
-            {
-                return new ShardPilotAeiTombstoneRead { OverCap = true };
-            }
-
-            var bytes = materializeAccumulated == null ? null : materializeAccumulated();
-            if (bytes == null || bytes.Length == 0)
-            {
-                return null;
-            }
-
-            return new ShardPilotAeiTombstoneRead { Bytes = bytes };
-        }
-
-        /// <summary>
         /// The longest char-prefix length of <paramref name="value"/> whose
         /// UTF-8 encoding fits <paramref name="maxBytes"/>: binary search
         /// (byte count is monotonic in prefix length), then back off a
         /// split surrogate pair. Zero when nothing fits.
         /// </summary>
-        private static int LongestUtf8PrefixLength(string value, int maxBytes)
+        internal static int LongestUtf8PrefixLength(string value, int maxBytes)
         {
             if (string.IsNullOrEmpty(value) || maxBytes <= 0)
             {
