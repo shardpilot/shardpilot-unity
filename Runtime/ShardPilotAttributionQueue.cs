@@ -19,7 +19,7 @@ namespace ShardPilot
         private readonly ShardPilotConfig _config;
         private IPlayReferrerConnection _play;
         private ShardPilotHttpRequest _flight;
-        private long _deadline, _next, _at;
+        private long _deadline, _next, _at, _ahead;
         private int _failures;
         private string _first, _decision, _choice, _signal, _witness = "";
         private string _version = "", _build = "";
@@ -96,8 +96,10 @@ namespace ShardPilot
                 _next >= 0 && _failures >= 0 && _failures <= 10 && _choice != null && _signal != null;
         }
 
-        internal bool Begin(string choice, string policy, string evidence, long now)
+        // now is the wait clock. The time of the first open goes to the server, so it is the device clock's.
+        internal bool Begin(string choice, string policy, string evidence, long now, long device)
         {
+            _ahead = now - device;
             try
             {
                 if (!_current()) return false;
@@ -117,7 +119,7 @@ namespace ShardPilot
                         && _signal != "done") return false;
                     if (_apple == null && !_deny && string.IsNullOrEmpty(_first))
                     {
-                        (_first, _at) = (Guid.NewGuid().ToString("D"), now);
+                        (_first, _at) = (Guid.NewGuid().ToString("D"), device);
                         _version = ShardPilotAttributionWire.ReleaseLabel(_config.AppVersion);
                         _build = ShardPilotAttributionWire.ReleaseLabel(_config.AppBuild);
                     }
@@ -181,6 +183,8 @@ namespace ShardPilot
         {
             try
             {
+                // A wait is a day at most: a longer one was saved before the device clock was set back.
+                if (_next - now > 87000000L) _next = now;
                 if (!Live) Stop();
                 else if (PlayExpired(now)) Finish();
                 else if (_flight != null) { if (now >= _deadline) Retry(now); }
@@ -242,7 +246,8 @@ namespace ShardPilot
             Save();
         }
 
-        private bool InWindow(long now) => now >= _at && now - _at < 72 * 3600000L;
+        // A clock set back since the first open leaves the install inside its window.
+        private bool InWindow(long now) => now - _ahead - _at < 72 * 3600000L;
 
         // A pending grant retry still belongs to the original install. Keep
         // withdrawals and the first submission of a new choice independent.
@@ -265,7 +270,7 @@ namespace ShardPilot
             request.BeforeSend = () =>
             {
                 if (_flight != request || !Live) return false;
-                if (PlayExpired(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds())) return false;
+                if (PlayExpired(ShardPilotAnalyticsClock.UnixMs(ShardPilotWaitClock.UtcNow))) return false;
                 if (!consent) return true;
                 if (!_submitted && !_deny)
                 {
@@ -284,7 +289,7 @@ namespace ShardPilot
                     long status = response == null || response.TransportError ? 0 : response.StatusCode;
                     if (status == 0 || status == 429 || status >= 500 ||
                         (consent && status >= 400 && status < 500 && ShardPilotAttributionWire.IntakeDisabled(response.Body)))
-                        Retry(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), response?.RetryAfterSeconds ?? 0);
+                        Retry(ShardPilotAnalyticsClock.UnixMs(ShardPilotWaitClock.UtcNow), response?.RetryAfterSeconds ?? 0);
                     else if (status >= 400 && status < 500)
                     {
                         if (_deny) Stop(); // Await the same choice with repaired credentials.

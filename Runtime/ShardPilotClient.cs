@@ -675,6 +675,9 @@ namespace ShardPilot
         /// <summary>The wall clock, injectable for the same reason.</summary>
         private Func<DateTime> _utcNow = () => DateTime.UtcNow;
 
+        /// <summary>What the ages of events are counted by: never goes back while the game runs.</summary>
+        private Func<DateTime> _ageNow = () => ShardPilotWaitClock.UtcNow;
+
         internal void SetMonotonicSourceForTesting(Func<long> source)
         {
             _monotonicTicks = source ?? System.Diagnostics.Stopwatch.GetTimestamp;
@@ -683,6 +686,8 @@ namespace ShardPilot
         internal void SetWallClockForTesting(Func<DateTime> source)
         {
             _utcNow = source ?? (() => DateTime.UtcNow);
+            _ageNow = source == null ? (Func<DateTime>)(() => ShardPilotWaitClock.UtcNow)
+                : new ShardPilotWaitClock(source, System.Diagnostics.Stopwatch.GetTimestamp).Read;
         }
 
         private ShardPilotConsentState _consentState = ShardPilotConsentState.Unknown;
@@ -6229,7 +6234,7 @@ namespace ShardPilot
                 {
                     // One clock read decides the hold and its remaining window, so a
                     // capture is either held or dispatched through the counting branch.
-                    var holdNow = _utcNow();
+                    var holdNow = _ageNow();
                     // A handled capture also waits for the fatal-reserve window; a fatal one never does.
                     if (storedReserve > _crashHandledNotBefore) _crashHandledNotBefore = storedReserve;
                     var holdUntil = storedRetryAfter > _crashServerRetryAfterNotBefore ? storedRetryAfter : _crashServerRetryAfterNotBefore;
@@ -7325,7 +7330,7 @@ namespace ShardPilot
             // deadline must not let an absurd header park re-send for the
             // whole session either.
             var retryAfter = ShardPilotCrashSpool.ClampRetryAfter(rawRetryAfter);
-            var serverDeadline = DateTime.UtcNow + retryAfter;
+            var serverDeadline = ShardPilotWaitClock.UtcNow + retryAfter;
 
             // The marker and both in-memory deadlines are published in ONE
             // _gate hold below, so a dispatch decision under _gate sees all of
@@ -7340,7 +7345,7 @@ namespace ShardPilot
             // actually delivered (1s), independent of the knob.
             var floor = TimeSpan.FromSeconds(CrashResendRetryFloorSeconds);
             var wait = retryAfter > floor ? retryAfter : floor;
-            var rearmDeadline = DateTime.UtcNow + wait;
+            var rearmDeadline = ShardPilotWaitClock.UtcNow + wait;
             lock (_gate)
             {
                 if (_consentState == ShardPilotConsentState.DeniedForcedMinor || _consentDenialEpoch != epochAtSend ||
@@ -7436,7 +7441,7 @@ namespace ShardPilot
                 var reserve = fatal ? DateTime.MinValue : ShardPilotCrashSpool.ReadRetryAfterDeadline(_settingsStore, _config, true);
                 if (reserve > _crashHandledNotBefore) _crashHandledNotBefore = reserve;
                 if (!fatal && _crashHandledNotBefore > until) until = _crashHandledNotBefore;
-                var remaining = until - DateTime.UtcNow;
+                var remaining = until - ShardPilotWaitClock.UtcNow;
                 return remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero;
             }
         }
@@ -7702,7 +7707,7 @@ namespace ShardPilot
                     _crashHandledNotBefore = storedReserve;
                 }
 
-                if (DateTime.UtcNow < _crashResendNotBefore)
+                if (ShardPilotWaitClock.UtcNow < _crashResendNotBefore)
                 {
                     return;
                 }
@@ -7791,7 +7796,7 @@ namespace ShardPilot
 
                 notBefore = _crashResendNotBefore;
                 // Held handled records are due when the fatal-reserve window ends.
-                if (_crashHandledNotBefore > DateTime.UtcNow && (notBefore <= DateTime.UtcNow || _crashHandledNotBefore < notBefore)) notBefore = _crashHandledNotBefore;
+                if (_crashHandledNotBefore > ShardPilotWaitClock.UtcNow && (notBefore <= ShardPilotWaitClock.UtcNow || _crashHandledNotBefore < notBefore)) notBefore = _crashHandledNotBefore;
             }
 
             if (notBefore == DateTime.MinValue)
@@ -7799,7 +7804,7 @@ namespace ShardPilot
                 return wait;
             }
 
-            var untilDue = notBefore - DateTime.UtcNow;
+            var untilDue = notBefore - ShardPilotWaitClock.UtcNow;
             if (untilDue >= wait)
             {
                 return wait;
@@ -7917,7 +7922,7 @@ namespace ShardPilot
 
                     withholdContext = needsGrant && _consentState != ShardPilotConsentState.Granted;
                     // A handled record waits out the fatal-reserve window; fatal records go on.
-                    withholdContext |= _utcNow() < _crashHandledNotBefore && replayPayload.Contains("\"fatal\":false");
+                    withholdContext |= _ageNow() < _crashHandledNotBefore && replayPayload.Contains("\"fatal\":false");
                     if (!withholdContext) Interlocked.Increment(ref _pendingCrashSends);
                 }
 
@@ -8014,7 +8019,7 @@ namespace ShardPilot
                         // batching cadence. Reading Config.FlushInterval here
                         // meant the new 15s default delayed it fifteen
                         // seconds, and an hour-long cadence delayed it an hour.
-                        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(CrashResendRetryFloorSeconds);
+                        var deadline = ShardPilotWaitClock.UtcNow + TimeSpan.FromSeconds(CrashResendRetryFloorSeconds);
                         if (deadline > _crashResendNotBefore)
                         {
                             _crashResendNotBefore = deadline;
@@ -11280,7 +11285,7 @@ namespace ShardPilot
 
         private bool SkipConsentDispatch(ShardPilotConsentOutboxEntry entry)
         {
-            return SkipConsentForThisStart(entry) || entry.GrantRetryTicks > DateTime.UtcNow.Ticks;
+            return SkipConsentForThisStart(entry) || entry.GrantRetryTicks > ShardPilotWaitClock.UtcNow.Ticks;
         }
 
         // The matching receipt must settle before a withheld grant can become
@@ -11493,8 +11498,8 @@ namespace ShardPilot
                 // a credential context, not a worker pass.
                 dispatchable = _consentInFlightKey == null &&
                                _consentOutbox.OwnScope.FirstDispatchableEntry(SkipConsentDispatch) != null &&
-                               DateTime.UtcNow >= _consentRetryNotBefore &&
-                               (!workerCadence || DateTime.UtcNow >= _consentTokenRetryWakeAt);
+                               ShardPilotWaitClock.UtcNow >= _consentRetryNotBefore &&
+                               (!workerCadence || ShardPilotWaitClock.UtcNow >= _consentTokenRetryWakeAt);
             }
 
             if (retryWrite)
@@ -11562,7 +11567,7 @@ namespace ShardPilot
                             wait = MaxConsentDeferral;
                         }
 
-                        _consentTokenRetryWakeAt = DateTime.UtcNow + wait;
+                        _consentTokenRetryWakeAt = ShardPilotWaitClock.UtcNow + wait;
                     }
 
                     WakeWorker();
@@ -11617,7 +11622,7 @@ namespace ShardPilot
                         _withheldMarkerResolutionPending ||
                         _bootBeltResolutionPending ||
                         _consentInFlightKey != null ||
-                        DateTime.UtcNow < _consentRetryNotBefore)
+                        ShardPilotWaitClock.UtcNow < _consentRetryNotBefore)
                     {
                         // Torn down, or DISPLACED by a same-scope successor:
                         // a displaced client's mirror is stale — its head may
@@ -13198,7 +13203,7 @@ namespace ShardPilot
                             wait = MaxConsentDeferral;
                         }
 
-                        _consentRetryNotBefore = DateTime.UtcNow + wait;
+                        _consentRetryNotBefore = ShardPilotWaitClock.UtcNow + wait;
                     }
                 }
 
@@ -13360,7 +13365,7 @@ namespace ShardPilot
                 deadline = _consentRetryNotBefore;
             }
 
-            var now = DateTime.UtcNow;
+            var now = ShardPilotWaitClock.UtcNow;
             return deadline > now ? deadline : now + TimeSpan.FromSeconds(1);
         }
 
@@ -13412,7 +13417,7 @@ namespace ShardPilot
                 return wait;
             }
 
-            var untilDue = deadline - DateTime.UtcNow;
+            var untilDue = deadline - ShardPilotWaitClock.UtcNow;
             if (untilDue <= TimeSpan.Zero)
             {
                 // The window elapsed BETWEEN this iteration's dispatch point
@@ -14059,12 +14064,14 @@ namespace ShardPilot
                 foreach (var ev in batch)
                 {
                     _eventSpoolRemovalDebt[ev.Id] = ev;
-                    _analyticsRollbackDebt.Remove(ev.Id);
                 }
-            var removed = WithActiveEventSpool(owner => owner._spool.Remove(batch));
+            // Owed here only until an active spool has it. From then on that spool
+            // owes its file the rewrite, however long the disk stays full.
+            var removed = true;
+            var taken = WithActiveEventSpool(owner => { removed = owner._spool.Remove(batch); return true; });
             var successor = _spoolSuccessor;
-            if (!removed && successor != null) removed = successor.SpoolRemove(batch);
-            if (removed)
+            if (!taken) removed = taken = successor != null && successor.SpoolRemove(batch);
+            if (taken)
                 lock (_gate)
                     foreach (var ev in batch)
                     {
@@ -15952,7 +15959,7 @@ namespace ShardPilot
                     // between the claim and the close.
                     if (!_closed)
                     {
-                        closeEnd = ClaimCloseSessionEndLocked(DateTime.UtcNow + budget);
+                        closeEnd = ClaimCloseSessionEndLocked(ShardPilotWaitClock.UtcNow + budget);
                     }
 
                     _closed = true;
@@ -16071,7 +16078,7 @@ namespace ShardPilot
         {
             while (_sessionState.Lifecycle.PendingStartThreadId != 0)
             {
-                var remaining = waitUntilUtc - DateTime.UtcNow;
+                var remaining = waitUntilUtc - ShardPilotWaitClock.UtcNow;
                 if (remaining <= TimeSpan.Zero ||
                     _sessionState.Lifecycle.PendingStartThreadId == Thread.CurrentThread.ManagedThreadId)
                 {
@@ -16213,10 +16220,10 @@ namespace ShardPilot
                 return;
             }
 
-            var deadline = DateTime.UtcNow + PendingCrashSendWaitBudget();
+            var deadline = ShardPilotWaitClock.UtcNow + PendingCrashSendWaitBudget();
             while (Interlocked.Read(ref _pendingCrashSends) > 0)
             {
-                var remaining = deadline - DateTime.UtcNow;
+                var remaining = deadline - ShardPilotWaitClock.UtcNow;
                 if (remaining <= TimeSpan.Zero)
                 {
                     return;
@@ -16242,8 +16249,8 @@ namespace ShardPilot
                 yield break;
             }
 
-            var deadline = DateTime.UtcNow + PendingCrashSendWaitBudget();
-            while (Interlocked.Read(ref _pendingCrashSends) > 0 && DateTime.UtcNow < deadline)
+            var deadline = ShardPilotWaitClock.UtcNow + PendingCrashSendWaitBudget();
+            while (Interlocked.Read(ref _pendingCrashSends) > 0 && ShardPilotWaitClock.UtcNow < deadline)
             {
                 yield return null;
             }
@@ -16536,7 +16543,7 @@ namespace ShardPilot
                     // newly queued events — until the deadline elapses.
                     if (requests == null && batch.Count > 0 && !_closeRequested)
                     {
-                        var remaining = backoffUntil - DateTime.UtcNow;
+                        var remaining = backoffUntil - ShardPilotWaitClock.UtcNow;
                         if (remaining > TimeSpan.Zero)
                         {
                             // Capped so a crash re-send deadline that lands
@@ -16786,7 +16793,7 @@ namespace ShardPilot
                             backoffUntil = string.Equals(
                                 result.Error, ShardPilotConsentOutbox.ReceiptPendingError, StringComparison.Ordinal)
                                 ? ConsentGateBackoffUntil()
-                                : DateTime.UtcNow + RetryWait(result);
+                                : ShardPilotWaitClock.UtcNow + RetryWait(result);
                         }
                         continue;
                     }
@@ -16812,10 +16819,10 @@ namespace ShardPilot
                     // it cannot push the batch's publish further out.
                     if (partialBatchDeadline == DateTime.MinValue)
                     {
-                        partialBatchDeadline = DateTime.UtcNow + _config.FlushInterval;
+                        partialBatchDeadline = ShardPilotWaitClock.UtcNow + _config.FlushInterval;
                     }
 
-                    var untilPartialBatchDeadline = partialBatchDeadline - DateTime.UtcNow;
+                    var untilPartialBatchDeadline = partialBatchDeadline - ShardPilotWaitClock.UtcNow;
                     if (untilPartialBatchDeadline < TimeSpan.Zero)
                     {
                         untilPartialBatchDeadline = TimeSpan.Zero;
@@ -16825,7 +16832,7 @@ namespace ShardPilot
                         _wake.WaitOne(CapWaitToHeldFlush(CapWaitToCrashResendDeadline(
                             CapWaitToConsentRetryDeadline(untilPartialBatchDeadline))));
                     }
-                    if (publishImmediately || DateTime.UtcNow >= partialBatchDeadline)
+                    if (publishImmediately || ShardPilotWaitClock.UtcNow >= partialBatchDeadline)
                     {
                         ObserveBenchPublish(false);
                         publishImmediately = false;
@@ -16837,7 +16844,7 @@ namespace ShardPilot
                             backoffUntil = string.Equals(
                                 result.Error, ShardPilotConsentOutbox.ReceiptPendingError, StringComparison.Ordinal)
                                 ? ConsentGateBackoffUntil()
-                                : DateTime.UtcNow + RetryWait(result);
+                                : ShardPilotWaitClock.UtcNow + RetryWait(result);
                         }
                     }
                 }
@@ -16890,7 +16897,7 @@ namespace ShardPilot
             // RunWorker); on this profile everything runs on the main thread.
             var batch = _workerBatch;
             var consentEpoch = _workerConsentEpoch;
-            var nextFlushAtUtc = DateTime.UtcNow + _config.FlushInterval;
+            var nextFlushAtUtc = ShardPilotWaitClock.UtcNow + _config.FlushInterval;
             // Server-backpressure deadline (429 Retry-After), kept separate from
             // the flush-interval timer so a FULL batch still publishes immediately
             // when there is no active backoff, but a retryable failure defers BOTH
@@ -16931,7 +16938,7 @@ namespace ShardPilot
                         DrainQueueInto(batch, consentEpoch);
                         if (!hadBatch && batch.Count > 0)
                         {
-                            nextFlushAtUtc = DateTime.UtcNow + _config.FlushInterval;
+                            nextFlushAtUtc = ShardPilotWaitClock.UtcNow + _config.FlushInterval;
                         }
 
                         requests = TakeFlushRequestsLocked(out freshFlush);
@@ -17070,8 +17077,8 @@ namespace ShardPilot
                             RetryOwedDenialWitnessWrites();
                             if (HoldCloseUntilDeadline(requests, result, batch))
                             {
-                                var holdUntil = DateTime.UtcNow + CloseHoldRetry;
-                                while (DateTime.UtcNow < holdUntil && !Volatile.Read(ref _closeDeadlineReached))
+                                var holdUntil = ShardPilotWaitClock.UtcNow + CloseHoldRetry;
+                                while (ShardPilotWaitClock.UtcNow < holdUntil && !Volatile.Read(ref _closeDeadlineReached))
                                 {
                                     yield return null;
                                 }
@@ -17109,8 +17116,8 @@ namespace ShardPilot
 
                             if (!stopped)
                             {
-                                var holdUntil = DateTime.UtcNow + CloseHoldRetry;
-                                while (DateTime.UtcNow < holdUntil && !Volatile.Read(ref _closeDeadlineReached))
+                                var holdUntil = ShardPilotWaitClock.UtcNow + CloseHoldRetry;
+                                while (ShardPilotWaitClock.UtcNow < holdUntil && !Volatile.Read(ref _closeDeadlineReached))
                                 {
                                     yield return null;
                                 }
@@ -17149,13 +17156,13 @@ namespace ShardPilot
                             // its earlier failures is stale.
                             backoffUntil = DateTime.MinValue;
                         }
-                        nextFlushAtUtc = DateTime.UtcNow + _config.FlushInterval;
+                        nextFlushAtUtc = ShardPilotWaitClock.UtcNow + _config.FlushInterval;
                         continue;
                     }
 
                     // A held flush retries the batch with its own drain.
                     if ((batch.Count >= _config.BatchSize || FirstDeliveryDue(batch))
-                        && DateTime.UtcNow >= backoffUntil && _heldFlushes.Count == 0)
+                        && ShardPilotWaitClock.UtcNow >= backoffUntil && _heldFlushes.Count == 0)
                     {
                         var result = ShardPilotResult.Ok;
                         yield return PublishCurrentBatchCoroutine(batch, consentEpoch, value => result = value);
@@ -17164,12 +17171,12 @@ namespace ShardPilot
                             backoffUntil = string.Equals(
                                 result.Error, ShardPilotConsentOutbox.ReceiptPendingError, StringComparison.Ordinal)
                                 ? ConsentGateBackoffUntil()
-                                : DateTime.UtcNow + RetryWait(result);
+                                : ShardPilotWaitClock.UtcNow + RetryWait(result);
                         }
                         continue;
                     }
 
-                    if (batch.Count > 0 && DateTime.UtcNow >= nextFlushAtUtc && DateTime.UtcNow >= backoffUntil &&
+                    if (batch.Count > 0 && ShardPilotWaitClock.UtcNow >= nextFlushAtUtc && ShardPilotWaitClock.UtcNow >= backoffUntil &&
                         _heldFlushes.Count == 0)
                     {
                         var result = ShardPilotResult.Ok;
@@ -17179,7 +17186,7 @@ namespace ShardPilot
                             backoffUntil = string.Equals(
                                 result.Error, ShardPilotConsentOutbox.ReceiptPendingError, StringComparison.Ordinal)
                                 ? ConsentGateBackoffUntil()
-                                : DateTime.UtcNow + RetryWait(result);
+                                : ShardPilotWaitClock.UtcNow + RetryWait(result);
                         }
                         continue;
                     }
@@ -17311,7 +17318,7 @@ namespace ShardPilot
                     cts.Dispose();
                 }
 
-                complete(RecordPublishFailure(batch, EffectiveCount(handoff, count), ex, handoff.Handed, handoff));
+                complete(RecordPublishFailure(batch, EffectiveCount(handoff, count), ex, handoff));
                 yield break;
             }
 
@@ -17333,7 +17340,7 @@ namespace ShardPilot
             }
             catch (Exception ex)
             {
-                complete(RecordPublishFailure(batch, EffectiveCount(handoff, count), ex, handoff.Handed, handoff));
+                complete(RecordPublishFailure(batch, EffectiveCount(handoff, count), ex, handoff));
             }
             finally
             {
@@ -17422,7 +17429,7 @@ namespace ShardPilot
             }
             catch (Exception ex)
             {
-                return RecordPublishFailure(batch, EffectiveCount(handoff, count), ex, handoff.Handed, handoff);
+                return RecordPublishFailure(batch, EffectiveCount(handoff, count), ex, handoff);
             }
         }
 
@@ -17437,8 +17444,6 @@ namespace ShardPilot
             public ShardPilotTransportRequest Request;
             public string ResolvedBearer;
             public string DiagnosticBearer => Request?.ApiKey ?? ResolvedBearer;
-            public readonly Dictionary<ShardPilotEvent, ShardPilotAnalyticsClock> AnalyticsStarted =
-                new Dictionary<ShardPilotEvent, ShardPilotAnalyticsClock>();
 
             /// <summary>The batch size actually carried past the publish's
             /// final under-gate condemned-fact eviction (set with it, -1
@@ -17641,8 +17646,7 @@ namespace ShardPilot
             handoff.Request = request;
             request.BeforeSend = () => PrepareAnalyticsOwnedSend(batch, consentEpoch, handoff, request);
             request.BeforeSendStillCurrent = () => AnalyticsPreparationIsCurrent(batch, consentEpoch);
-            if (!PrepareAnalyticsRequest(batch, consentEpoch, handoff, request, false,
-                _transport is IShardPilotFinalSendGate))
+            if (!PrepareAnalyticsRequest(batch, consentEpoch, handoff, request))
                 return new ShardPilotBatchResult();
             lock (_gate)
             {
@@ -18106,8 +18110,7 @@ namespace ShardPilot
             List<ShardPilotEvent> batch,
             int count,
             Exception ex,
-            bool handedToTransport,
-            TransportHandoff handoff = null)
+            TransportHandoff handoff)
         {
             var retryable = IsRetryableForPublish(ex);
             var retryAfter = RetryAfterFor(ex);
@@ -18133,17 +18136,6 @@ namespace ShardPilot
                     (_owningCloseRequest == null || oldest <= _owningCloseRequest.Boundary || ownedByClose) &&
                     _closeTerminal == null)
                     _closeTerminal = failure;
-            }
-
-            if (handoff != null)
-            {
-                var request = handoff.Request;
-                var status = ex as ShardPilotHttpStatusException;
-                var definite = !handedToTransport ||
-                    (request != null && request.DeliveryEvidenceKnown && request.DefinitelyNotDelivered) ||
-                    ((request == null || !request.DeliveryEvidenceKnown) && status != null &&
-                     status.StatusCode >= 400 && status.StatusCode < 500);
-                if (definite) RollbackAnalyticsAttempt(handoff, true);
             }
 
             _stats.RecordFailure(message);
@@ -18620,7 +18612,7 @@ namespace ShardPilot
                 return transport.Retryable;
             }
 
-            return ex is OperationCanceledException || ex is ShardPilotAnalyticsClockWriteException;
+            return ex is OperationCanceledException;
         }
 
         private static string SafeErrorMessage(Exception ex)
@@ -18700,7 +18692,7 @@ namespace ShardPilot
             {
                 _heldFlushRetryAtUtc = retryable
                     ? retryAtUtc ?? RetryDeadlineFor(result)
-                    : DateTime.UtcNow + HeldFlushApplicationRecheck;
+                    : ShardPilotWaitClock.UtcNow + HeldFlushApplicationRecheck;
             }
         }
 
@@ -18937,7 +18929,7 @@ namespace ShardPilot
         private List<FlushRequest> TakeFlushRequestsLocked(out bool fresh)
         {
             fresh = _flushRequests.Count > 0;
-            if (!fresh && (_heldFlushes.Count == 0 || DateTime.UtcNow < _heldFlushRetryAtUtc))
+            if (!fresh && (_heldFlushes.Count == 0 || ShardPilotWaitClock.UtcNow < _heldFlushRetryAtUtc))
             {
                 return null;
             }
@@ -18967,7 +18959,7 @@ namespace ShardPilot
         /// </summary>
         private bool DeferHoldingFlushes(List<FlushRequest> requests, DateTime backoffUntilUtc)
         {
-            if (DateTime.UtcNow >= backoffUntilUtc)
+            if (ShardPilotWaitClock.UtcNow >= backoffUntilUtc)
             {
                 return false;
             }
@@ -19010,7 +19002,7 @@ namespace ShardPilot
         {
             return string.Equals(result.Error, ShardPilotConsentOutbox.ReceiptPendingError, StringComparison.Ordinal)
                 ? ConsentGateBackoffUntil()
-                : DateTime.UtcNow + RetryWait(result);
+                : ShardPilotWaitClock.UtcNow + RetryWait(result);
         }
 
         /// <summary>Caps a worker wait so a held flush retries on time.</summary>
@@ -19021,7 +19013,7 @@ namespace ShardPilot
                 return wait;
             }
 
-            var untilRetry = _heldFlushRetryAtUtc - DateTime.UtcNow;
+            var untilRetry = _heldFlushRetryAtUtc - ShardPilotWaitClock.UtcNow;
             if (untilRetry < TimeSpan.Zero)
             {
                 untilRetry = TimeSpan.Zero;

@@ -11,49 +11,14 @@ namespace ShardPilot
         // corrections until an active owner can confirm them.
         private readonly Dictionary<string, ShardPilotEvent> _eventSpoolRemovalDebt =
             new Dictionary<string, ShardPilotEvent>(StringComparer.Ordinal);
-        private readonly Dictionary<string, KeyValuePair<ShardPilotAnalyticsClock, ShardPilotAnalyticsClock>> _analyticsRollbackDebt =
-            new Dictionary<string, KeyValuePair<ShardPilotAnalyticsClock, ShardPilotAnalyticsClock>>(StringComparer.Ordinal);
+
+        internal int EventSpoolRemovalDebtForTesting { get { lock (_gate) return _eventSpoolRemovalDebt.Count; } }
 
         private void RetryEventSpoolDebts()
         {
             List<ShardPilotEvent> removals;
-            Dictionary<string, KeyValuePair<ShardPilotAnalyticsClock, ShardPilotAnalyticsClock>> rollback;
-            lock (_gate)
-            {
-                removals = new List<ShardPilotEvent>(_eventSpoolRemovalDebt.Values);
-                rollback = new Dictionary<string, KeyValuePair<ShardPilotAnalyticsClock, ShardPilotAnalyticsClock>>(_analyticsRollbackDebt);
-            }
+            lock (_gate) removals = new List<ShardPilotEvent>(_eventSpoolRemovalDebt.Values);
             if (removals.Count > 0) SpoolRemove(removals);
-            if (rollback.Count > 0) RestoreEventSpoolClocks(rollback, true, false);
-        }
-
-        private bool RestoreEventSpoolClocks(
-            IReadOnlyDictionary<string, KeyValuePair<ShardPilotAnalyticsClock, ShardPilotAnalyticsClock>> changed,
-            bool persist, bool record = true)
-        {
-            if (record)
-                lock (_gate)
-                    foreach (var pair in changed) _analyticsRollbackDebt[pair.Key] = pair.Value;
-            var restored = WithActiveEventSpool(owner => owner._spool.RestoreAnalyticsClocks(changed, persist));
-            // The original client can close while a later replacement is
-            // still being constructed. Leave the debt on the last linked
-            // client so that registration, not the closed caller, retries it.
-            var successor = _spoolSuccessor;
-            if (!restored && successor != null) restored = successor.RestoreEventSpoolClocks(changed, persist);
-            if (restored && persist) ClearAnalyticsRollbackDebt(changed);
-            return restored;
-        }
-
-        private void ClearAnalyticsRollbackDebt(
-            IReadOnlyDictionary<string, KeyValuePair<ShardPilotAnalyticsClock, ShardPilotAnalyticsClock>> confirmed)
-        {
-            lock (_gate)
-                foreach (var pair in confirmed)
-                {
-                    KeyValuePair<ShardPilotAnalyticsClock, ShardPilotAnalyticsClock> current;
-                    if (_analyticsRollbackDebt.TryGetValue(pair.Key, out current) && current.Key == pair.Value.Key)
-                        _analyticsRollbackDebt.Remove(pair.Key);
-                }
         }
 
         internal Action EventSpoolOperationCompletedHookForTesting;
@@ -85,7 +50,7 @@ namespace ShardPilot
 
         private void StampAnalyticsIntake(ShardPilotEvent ev)
         {
-            ev.AnalyticsClock = new ShardPilotAnalyticsClock(ShardPilotAnalyticsClock.UnixMs(_utcNow()), 0);
+            ev.AnalyticsClock = new ShardPilotAnalyticsClock(ShardPilotAnalyticsClock.UnixMs(_ageNow()));
         }
 
         private void FilterAnalyticsAge(List<ShardPilotEvent> batch)
@@ -94,13 +59,14 @@ namespace ShardPilot
             var notices = new List<string>();
             lock (_gate)
             {
-                var now = ShardPilotAnalyticsClock.UnixMs(_utcNow());
+                var now = ShardPilotAnalyticsClock.UnixMs(_ageNow());
                 for (var i = batch.Count - 1; i >= 0; i--)
                 {
                     var ev = batch[i];
                     var clock = ev.AnalyticsClock;
+                    if (clock != null) ev.AnalyticsClock = clock = clock.NotAfter(now);
                     if (clock != null && !clock.IsExpired(now)) continue;
-                    if (clock == null) ev.AnalyticsClock = clock = new ShardPilotAnalyticsClock(0, 0);
+                    if (clock == null) ev.AnalyticsClock = clock = new ShardPilotAnalyticsClock(0);
                     batch.RemoveAt(i);
                     expired.Add(ev);
                     if (clock.MarkExpired())
@@ -122,80 +88,26 @@ namespace ShardPilot
                 SafeLog("shardpilot event {0} dropped: code=spool_expired", id);
         }
 
-        private void RollbackAnalyticsAttempt(TransportHandoff handoff, bool persist)
-        {
-            var changed = new Dictionary<string, KeyValuePair<ShardPilotAnalyticsClock, ShardPilotAnalyticsClock>>(StringComparer.Ordinal);
-            lock (_gate)
-            {
-                foreach (var pair in handoff.AnalyticsStarted)
-                {
-                    var ev = pair.Key;
-                    var clock = ev.AnalyticsClock;
-                    if (clock != null && clock.AmbiguousMs > 0 && pair.Value.AmbiguousMs == 0)
-                    {
-                        ev.AnalyticsClock = pair.Value;
-                        changed[ev.Id] = new KeyValuePair<ShardPilotAnalyticsClock, ShardPilotAnalyticsClock>(clock, pair.Value);
-                    }
-                }
-                handoff.AnalyticsStarted.Clear();
-            }
-            // Even a deferred rollback updates the writer's memory. Otherwise
-            // a successful but slow candidate can survive a later failed
-            // restamp and be published by the recovering background writer.
-            if (changed.Count > 0)
-            {
-                RestoreEventSpoolClocks(changed, persist);
-            }
-        }
-
+        // Consent, the basis and the age of each event, judged right before the
+        // request leaves. Sending never waits for the disk: a device without
+        // free storage is heard too.
         private bool PrepareAnalyticsRequest(
-            List<ShardPilotEvent> batch, ConsentEpoch epoch, TransportHandoff handoff,
-            ShardPilotTransportRequest request, bool provenBeforeSend, bool deferNewAttempt = false)
+            List<ShardPilotEvent> batch, ConsentEpoch epoch, TransportHandoff handoff, ShardPilotTransportRequest request)
         {
+            RetryEventSpoolDebts();
             while (true)
             {
-                RetryEventSpoolDebts();
                 lock (_gate)
                 {
                     DropStaleBasisLocked(batch);
                     if (epoch.Value != _consentDenialEpoch || !AnalyticsAdmittedLocked)
                         return false;
                 }
-                if (provenBeforeSend) RollbackAnalyticsAttempt(handoff, false);
-                // Another live reference can have attempted a restored copy.
-                // Adopt its retained clock before age checks or a new stamp.
-                lock (_gate)
-                    if (!WithActiveEventSpool(owner => owner._spool.AdoptAnalyticsClocks(batch)))
-                        throw new ShardPilotAnalyticsClockWriteException();
                 FilterAnalyticsAge(batch);
-                bool paused;
                 lock (_gate)
                 {
-                    paused = _backgroundedAtUtc != default(DateTime);
                     handoff.SentCount = batch.Count;
-                    if (epoch.Value != _consentDenialEpoch || !AnalyticsAdmittedLocked)
-                        return false;
-                    if (batch.Count == 0) return false;
-                    var now = ShardPilotAnalyticsClock.UnixMs(_utcNow());
-                    foreach (var ev in batch)
-                    {
-                        var clock = ev.AnalyticsClock;
-                        if (clock.AmbiguousMs != 0 || deferNewAttempt) continue;
-                        handoff.AnalyticsStarted[ev] = clock;
-                        ev.AnalyticsClock = clock.WithAmbiguous(now);
-                    }
-                }
-                if (!WithActiveEventSpool(owner => owner._spool.PersistAnalyticsClocks(batch, paused)))
-                {
-                    RollbackAnalyticsAttempt(handoff, false);
-                    throw new ShardPilotAnalyticsClockWriteException();
-                }
-                lock (_gate)
-                {
-                    // This fence durably supersedes any earlier correction
-                    // before another attempt is allowed to become ambiguous.
-                    foreach (var ev in batch) _analyticsRollbackDebt.Remove(ev.Id);
-                    if (epoch.Value != _consentDenialEpoch || !AnalyticsAdmittedLocked)
+                    if (batch.Count == 0 || epoch.Value != _consentDenialEpoch || !AnalyticsAdmittedLocked)
                         return false;
                     if (AnalyticsPreparationIsCurrent(batch, epoch))
                     {
@@ -203,10 +115,6 @@ namespace ShardPilot
                         return true;
                     }
                 }
-                // Durable I/O can take the candidate past an age limit. No
-                // request has been submitted: undo only this first attempt,
-                // then recheck intake and any earlier ambiguous attempt.
-                RollbackAnalyticsAttempt(handoff, false);
             }
         }
 
@@ -216,7 +124,7 @@ namespace ShardPilot
             {
                 if (epoch.Value != _consentDenialEpoch || !AnalyticsAdmittedLocked)
                     return false;
-                var now = ShardPilotAnalyticsClock.UnixMs(_utcNow());
+                var now = ShardPilotAnalyticsClock.UnixMs(_ageNow());
                 foreach (var ev in batch)
                     if (!BasisEventCurrentLocked(ev) || ev.AnalyticsClock == null || ev.AnalyticsClock.IsExpired(now)) return false;
                 return true;
@@ -229,19 +137,12 @@ namespace ShardPilot
         {
 #if UNITY_WEBGL && !UNITY_EDITOR
             // This profile never constructs the durable spool and has no threads.
-            return Task.FromResult(PrepareAnalyticsRequest(batch, epoch, handoff, request,
-                request.DefinitelyNotDelivered));
+            return Task.FromResult(PrepareAnalyticsRequest(batch, epoch, handoff, request));
 #else
-            // The owned transport calls from its frame coroutine. Durable I/O
-            // belongs off that thread, just like ordinary spool writes.
-            return Task.Run(() => PrepareAnalyticsRequest(batch, epoch, handoff, request,
-                request.DefinitelyNotDelivered));
+            // The owned transport calls from its frame coroutine. Removing expired
+            // events writes the spool, which belongs off that thread.
+            return Task.Run(() => PrepareAnalyticsRequest(batch, epoch, handoff, request));
 #endif
-        }
-
-        private sealed class ShardPilotAnalyticsClockWriteException : Exception
-        {
-            internal ShardPilotAnalyticsClockWriteException() : base("spool_persist_failed") { }
         }
     }
 }

@@ -2735,7 +2735,7 @@ namespace ShardPilot
         private DateTime NowUtc()
         {
             var now = NowOverrideForTesting;
-            return now != null ? now() : DateTime.UtcNow;
+            return now != null ? now() : ShardPilotWaitClock.UtcNow;
         }
 
         /// <summary>One tick above the given stamp, with the top of the

@@ -107,7 +107,7 @@ namespace ShardPilot
                             var current = refusal(); if (current != null) { leave(refused(current)); return; }
                             // The WebGL player has no timer threads, so the callback's time is also looked at here.
                             if (elapsed.Elapsed >= budget) finish(refused("non_objection_timeout"));
-                            bool deferred; lock (_gate) deferred = DateTime.UtcNow < _nonObjectionRetryNotBefore;
+                            bool deferred; lock (_gate) deferred = ShardPilotWaitClock.UtcNow < _nonObjectionRetryNotBefore;
                             if (deferred) await WaitNonObjectionRetry(generation, ended.Token).ConfigureAwait(false);
                             ShardPilotHttpResponse response = null;
                             using (var attempt = CancellationTokenSource.CreateLinkedTokenSource(ended.Token))
@@ -131,7 +131,7 @@ namespace ShardPilot
                                             if (completion.Task.IsCompleted) return false;
                                             var blocked = refusal();
                                             if (blocked != null) { cancel(blocked); return false; }
-                                            lock (_gate) if (DateTime.UtcNow < _nonObjectionRetryNotBefore) return false;
+                                            lock (_gate) if (ShardPilotWaitClock.UtcNow < _nonObjectionRetryNotBefore) return false;
                                             request.Timeout = TimeSpan.FromMilliseconds(Math.Max(1, (budget - age.Elapsed).TotalMilliseconds));
                                             return true;
                                         };
@@ -197,7 +197,7 @@ namespace ShardPilot
                             lock (_gate)
                             {
                                 var wait = lastRetryAfter > TimeSpan.Zero ? lastRetryAfter : PublishBackoffWait(++retryAttempt, _consentBackoffJitter.NextDouble());
-                                var next = DateTime.UtcNow + wait;
+                                var next = ShardPilotWaitClock.UtcNow + wait;
                                 if (generation == _nonObjectionRecordingGeneration && next > _nonObjectionRetryNotBefore)
                                     _nonObjectionRetryNotBefore = next;
                             }

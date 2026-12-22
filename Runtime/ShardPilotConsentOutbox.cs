@@ -414,7 +414,7 @@ namespace ShardPilot
 
                     var seconds = Math.Min(3600, 60 * (1 << receipt.GrantRetryAttempt) * (1 + jitter));
                     seconds = Math.Max(seconds, Math.Min(86400, retryAfter));
-                    receipt.GrantRetryTicks = DateTime.UtcNow.AddSeconds(seconds).Ticks;
+                    receipt.GrantRetryTicks = ShardPilotWaitClock.UtcNow.AddSeconds(seconds).Ticks;
                     receipt.GrantRetryAttempt = Math.Min(6, receipt.GrantRetryAttempt + 1);
                     receipt.GrantEmittedKind = emitKind;
                     receipt.HoldGrantUntilRestart = holdUntilRestart;
@@ -2052,7 +2052,9 @@ namespace ShardPilot
                     attempt < 1 || attempt > 6 ||
                     !value.TryGetValue("grant_emitted_kind", out var kind) || !(kind is bool emitted))
                     return null;
-                entry.GrantRetryTicks = deadline;
+                // Further ahead than any wait: the device clock was set back since. The retry is due now.
+                var now = ShardPilotWaitClock.UtcNow;
+                entry.GrantRetryTicks = deadline > now.AddDays(1).Ticks ? now.Ticks : deadline;
                 entry.GrantRetryAttempt = (int)attempt;
                 entry.GrantEmittedKind = emitted;
             }

@@ -195,7 +195,7 @@ namespace ShardPilot
             _config = config ?? throw new ArgumentNullException(nameof(config));
             _sender = sender ?? throw new ArgumentNullException(nameof(sender));
             _hostCurrent = hostCurrent ?? (() => true);
-            (_cache, _clock, _media) = (cache, clock ?? (() => DateTimeOffset.UtcNow), media);
+            (_cache, _clock, _media) = (cache, clock ?? (() => ShardPilotWaitClock.UtcNow), media);
         }
 
         private (string Origin, string Workspace, string App, string Environment, string Store, string Bearer) Scope(string store) =>

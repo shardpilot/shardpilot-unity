@@ -85,7 +85,7 @@ namespace ShardPilot
         internal ShardPilotTokenManager(
             Func<CancellationToken, Task<ShardPilotTokenResult>> provider,
             TimeSpan refreshLead)
-            : this(provider, refreshLead, () => DateTimeOffset.UtcNow)
+            : this(provider, refreshLead, () => ShardPilotServerClock.UtcNow)
         {
         }
 
@@ -113,7 +113,7 @@ namespace ShardPilot
         {
             _provider = provider ?? throw new ArgumentNullException("provider");
             _refreshLead = refreshLead < TimeSpan.Zero ? TimeSpan.Zero : refreshLead;
-            _clock = clock ?? (() => DateTimeOffset.UtcNow);
+            _clock = clock ?? (() => ShardPilotServerClock.UtcNow);
             _providerTimeout = providerTimeout <= TimeSpan.Zero ? DefaultProviderTimeout : providerTimeout;
         }
 

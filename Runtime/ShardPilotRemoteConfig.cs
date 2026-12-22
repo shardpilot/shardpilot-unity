@@ -253,7 +253,7 @@ namespace ShardPilot
             _consentState = consentState;
             _consentEpoch = consentEpoch;
             _intakeClosed = intakeClosed;
-            _utcNow = utcNow ?? (() => DateTime.UtcNow);
+            _utcNow = utcNow ?? (() => ShardPilotWaitClock.UtcNow);
         }
 
         /// <summary>

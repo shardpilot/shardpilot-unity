@@ -58,8 +58,6 @@ namespace ShardPilot
                     attempt.Canceled = true;
                     return;
                 }
-                var previouslyUnsent = request.DefinitelyNotDelivered;
-                request.DefinitelyNotDelivered = false;
                 string[] reply;
                 try { reply = PausePost(request, body, attempt.Compressed); }
                 catch { reply = null; }
@@ -70,7 +68,6 @@ namespace ShardPilot
                 }
                 if (status < 200 || status >= 300)
                 {
-                    if (previouslyUnsent && status >= 400 && status < 500) request.DefinitelyNotDelivered = true;
                     attempt.Error = BuildStatusException(status, reply[1], reply[2]);
                     return;
                 }

@@ -93,12 +93,12 @@ namespace ShardPilot
         {
             var ready = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             using var delayCancellation = CancellationTokenSource.CreateLinkedTokenSource(token);
-            Action pulse = () => { lock (_gate) if (DateTime.UtcNow >= _nonObjectionRetryNotBefore) ready.TrySetResult(true); };
+            Action pulse = () => { lock (_gate) if (ShardPilotWaitClock.UtcNow >= _nonObjectionRetryNotBefore) ready.TrySetResult(true); };
             TimeSpan wait;
             lock (_gate)
             {
                 if (generation != _nonObjectionRecordingGeneration) throw new OperationCanceledException();
-                _nonObjectionPulse = pulse; wait = _nonObjectionRetryNotBefore - DateTime.UtcNow;
+                _nonObjectionPulse = pulse; wait = _nonObjectionRetryNotBefore - ShardPilotWaitClock.UtcNow;
             }
             try { await Task.WhenAny(ready.Task, Task.Delay(TimeSpan.FromMilliseconds(Math.Max(1, wait.TotalMilliseconds)), delayCancellation.Token)).ConfigureAwait(false); delayCancellation.Cancel(); token.ThrowIfCancellationRequested(); }
             finally { Interlocked.CompareExchange(ref _nonObjectionPulse, null, pulse); }

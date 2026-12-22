@@ -19,8 +19,6 @@ namespace ShardPilot
 
         internal Func<Task<bool>> BeforeSend;
         internal Func<bool> BeforeSendStillCurrent;
-        internal bool DeliveryEvidenceKnown;
-        internal bool DefinitelyNotDelivered;
 
         /// <summary>
         /// Optional last-moment veto, consulted before the transport starts a
@@ -85,11 +83,6 @@ namespace ShardPilot
     {
         Task<ShardPilotBatchResult> PublishAsync(ShardPilotTransportRequest request, CancellationToken cancellationToken);
     }
-
-    // Implementations must invoke and honor BeforeSend before each request API
-    // call. This allows analytics to fence its first attempt at submission,
-    // without persisting a speculative clock while waiting for the dispatcher.
-    internal interface IShardPilotFinalSendGate { }
 
     internal sealed class ShardPilotHttpStatusException : Exception
     {
@@ -166,7 +159,7 @@ namespace ShardPilot
         public bool Retryable { get; private set; }
     }
 
-    internal sealed partial class ShardPilotUnityWebRequestTransport : IShardPilotTransport, IShardPilotFinalSendGate
+    internal sealed partial class ShardPilotUnityWebRequestTransport : IShardPilotTransport
     {
         /// <summary>
         /// The request header carrying the batch's declared envelope-schema-set
@@ -199,8 +192,6 @@ namespace ShardPilot
 
         public Task<ShardPilotBatchResult> PublishAsync(ShardPilotTransportRequest request, CancellationToken cancellationToken)
         {
-            request.DeliveryEvidenceKnown = true;
-            request.DefinitelyNotDelivered = true;
             var completion = new TaskCompletionSource<ShardPilotBatchResult>(TaskCreationOptions.RunContinuationsAsynchronously);
             if (request.BackgroundDrain && PausePost != null)
                 return PublishOnPause(request, completion, cancellationToken);
@@ -400,8 +391,6 @@ namespace ShardPilot
 
                 webRequest.timeout = Math.Max(1, (int)Math.Ceiling(request.Timeout.TotalSeconds));
 
-                var previouslyUnsent = request.DefinitelyNotDelivered;
-                request.DefinitelyNotDelivered = false;
                 var operation = webRequest.SendWebRequest();
                 while (!operation.isDone)
                 {
@@ -422,10 +411,9 @@ namespace ShardPilot
                     yield break;
                 }
 
+                ShardPilotServerClock.Learn(webRequest.GetResponseHeader("Date"));
                 if (webRequest.responseCode < 200 || webRequest.responseCode >= 300)
                 {
-                    if (previouslyUnsent && webRequest.responseCode >= 400 && webRequest.responseCode < 500)
-                        request.DefinitelyNotDelivered = true;
                     var errorBody = webRequest.downloadHandler == null ? string.Empty : webRequest.downloadHandler.text;
                     attempt.Error = BuildStatusException(
                         (int)webRequest.responseCode,
@@ -603,7 +591,17 @@ namespace ShardPilot
             }
             if (digits) return seconds;
 
-            var now = nowUtc ?? DateTime.UtcNow;
+            var now = nowUtc ?? ShardPilotServerClock.UtcNow;
+            DateTime date;
+            return TryParseHttpDate(value, now, out date)
+                ? (int)Math.Min(86400, Math.Max(0, Math.Ceiling((date - now).TotalSeconds))) : 0;
+        }
+
+        internal static bool TryParseHttpDate(string headerValue, DateTime now, out DateTime utc)
+        {
+            utc = default(DateTime);
+            if (string.IsNullOrEmpty(headerValue)) return false;
+            var value = headerValue.Trim();
             DateTimeOffset date;
             const string obsolete = "dddd, dd-MMM-yy HH:mm:ss 'GMT'";
             var formats = new[] { "r", obsolete, "ddd MMM d HH:mm:ss yyyy", "ddd MMM  d HH:mm:ss yyyy" };
@@ -620,9 +618,10 @@ namespace ShardPilot
                 // are absolute and must never inherit this reinterpretation.
                 if (format == obsolete && date.UtcDateTime > now.AddYears(50))
                     date = date.AddYears(-100);
-                return (int)Math.Min(86400, Math.Max(0, Math.Ceiling((date.UtcDateTime - now).TotalSeconds)));
+                utc = date.UtcDateTime;
+                return true;
             }
-            return 0;
+            return false;
         }
 
         private static int ReadInt(Dictionary<string, object> map, string key)
@@ -912,6 +911,7 @@ namespace ShardPilot
                     yield return null;
                 }
 
+                ShardPilotServerClock.Learn(webRequest.GetResponseHeader("Date"));
                 var response = new ShardPilotHttpResponse
                 {
                     TransportError = webRequest.result == UnityWebRequest.Result.ConnectionError ||

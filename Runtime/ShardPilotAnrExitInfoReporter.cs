@@ -284,7 +284,7 @@ namespace ShardPilot
                             // clears a spent marker). Nothing is skipped:
                             // the pass stops here, order preserved, and
                             // resumes once the deadline elapses.
-                            else if (ShardPilotCrashSpool.ReadRetryAfterDeadline(store, config) > DateTime.UtcNow)
+                            else if (ShardPilotCrashSpool.ReadRetryAfterDeadline(store, config) > ShardPilotWaitClock.UtcNow)
                             {
                                 gateStopMessage = "shardpilot aei pass stopped: crash-plane Retry-After backpressure is active; " +
                                                   "the tombstone retry waits for the deadline";

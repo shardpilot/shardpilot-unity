@@ -28,7 +28,7 @@ namespace ShardPilot
             if (now < FetchedAt) return false;
             var key = offline ? "offline_limit_seconds" : "max_age_seconds";
             if (now - FetchedAt >= TimeSpan.FromSeconds((long)Document[key])) return false;
-            return offline || Document["resume_at"] == null || now < DateTimeOffset.Parse(
+            return offline || Document["resume_at"] == null || ShardPilotServerClock.At(now.UtcDateTime) < DateTimeOffset.Parse(
                 (string)Document["resume_at"], CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal);
         }
     }

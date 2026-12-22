@@ -1031,7 +1031,7 @@ namespace ShardPilot
 
             try
             {
-                var max = DateTime.UtcNow.AddSeconds(MaxRetryAfterSeconds);
+                var max = ShardPilotWaitClock.UtcNow.AddSeconds(MaxRetryAfterSeconds);
                 if (deadlineUtc > max)
                 {
                     deadlineUtc = max;
@@ -1095,7 +1095,7 @@ namespace ShardPilot
                 }
 
                 var deadline = UnixEpoch.AddSeconds(seconds);
-                var now = DateTime.UtcNow;
+                var now = ShardPilotWaitClock.UtcNow;
                 if (deadline <= now || deadline > now.AddSeconds(MaxRetryAfterSeconds))
                 {
                     ClearMarkerKey(store, key);

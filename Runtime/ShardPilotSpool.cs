@@ -297,7 +297,6 @@ namespace ShardPilot
         internal Action WriteCycleMidIoHookForTesting;
 #endif
 
-        internal Action AnalyticsClockBeforeWriteHookForTesting;
         internal Action DisownBeforeCommitHookForTesting;
 
         /// <summary>
@@ -1189,176 +1188,6 @@ namespace ShardPilot
             }
         }
 
-        internal bool AdoptAnalyticsClocks(IReadOnlyList<ShardPilotEvent> events)
-        {
-            var byId = new Dictionary<string, ShardPilotEvent>(StringComparer.Ordinal);
-            foreach (var ev in events) byId[ev.Id] = ev;
-            lock (_lock)
-            {
-                if (_disowned) return false;
-                foreach (var entry in _entries)
-                {
-                    ShardPilotEvent ev;
-                    if (!byId.TryGetValue(entry.Id, out ev)) continue;
-                    var retained = entry.Clock;
-                    var current = ev.AnalyticsClock;
-                    if (retained == null || current == null) continue;
-                    if (retained.AmbiguousMs != 0 &&
-                        (current.AmbiguousMs == 0 || retained.AmbiguousMs < current.AmbiguousMs))
-                        ev.AnalyticsClock = retained;
-                }
-                return true;
-            }
-        }
-
-        // Called under the file gate, outside the memory lock. An unreadable
-        // file cannot prove absence. Use the same records as startup replay.
-        private bool NoDiskCopy(Dictionary<string, ShardPilotAnalyticsClock> clocks)
-        {
-            try
-            {
-                var entries = ParseDocument(File.ReadAllText(_path), out _, out _, out _);
-                return entries != null && !entries.Exists(entry => clocks.ContainsKey(entry.Id));
-            }
-            catch (FileNotFoundException) { return true; }
-            catch (DirectoryNotFoundException) { return true; }
-            catch (Exception) { return false; }
-        }
-
-        /// <summary>
-        /// Fences retry metadata for already retained entries through the normal
-        /// writer. This never appends or evicts events. Track callers still use
-        /// only the memory lock while the writer performs I/O.
-        /// </summary>
-        public bool PersistAnalyticsClocks(IReadOnlyList<ShardPilotEvent> events, bool paused = false)
-        {
-            var clocks = new Dictionary<string, ShardPilotAnalyticsClock>(StringComparer.Ordinal);
-            for (var i = 0; i < events.Count; i++)
-            {
-                if (events[i].AnalyticsClock == null) return false;
-                clocks[events[i].Id] = events[i].AnalyticsClock;
-            }
-            lock (_fileGate)
-            {
-                var retained = false;
-                var changed = false;
-                var previous = new Dictionary<SpoolEntry, SpoolEntry>();
-                lock (_lock)
-                {
-                    if (_disowned) return false;
-                    for (var i = 0; i < _entries.Count; i++)
-                    {
-                        ShardPilotAnalyticsClock clock;
-                        var entry = _entries[i];
-                        if (!clocks.TryGetValue(entry.Id, out clock)) continue;
-                        retained = true;
-                        if (entry.Clock != null && entry.Clock.IntakeMs == clock.IntakeMs &&
-                            entry.Clock.AmbiguousMs == clock.AmbiguousMs) continue;
-                        var replacement = new SpoolEntry(entry.Id, entry.Json, entry.Bytes, clock, entry.Basis);
-                        previous.Add(replacement, entry);
-                        _totalRecordBytes += replacement.RecordBytes - entry.RecordBytes;
-                        _entries[i] = replacement;
-                        changed = true;
-                    }
-                    if (!retained) return true;
-#if !(UNITY_WEBGL && !UNITY_EDITOR)
-                    if (changed)
-                    {
-                        _rewriteOwed = true;
-                        _writeEpoch++;
-                        SignalWriter();
-                    }
-#endif
-                }
-#if !(UNITY_WEBGL && !UNITY_EDITOR)
-                // Reentrant file gate, with no memory lock held. A concurrent
-                // append moves the existing writer epoch and retains its debt.
-                AnalyticsClockBeforeWriteHookForTesting?.Invoke();
-                var cycle = RunWriteCycle();
-                var saved = cycle == WriteCycleResult.Written || cycle == WriteCycleResult.Idle;
-                // A failed pause snapshot can leave these IDs only in memory.
-                // Keep their attempt clocks and the writer's retry debt. Any
-                // replayable disk copy still needs its clock written first.
-                var memoryOnly = paused && cycle == WriteCycleResult.Failed && NoDiskCopy(clocks);
-#else
-                bool saved;
-                lock (_lock) saved = !changed || TryWriteLocked(_entries);
-#endif
-                lock (_lock)
-                {
-                    // A completed transfer invalidates even an idle cycle.
-                    // The caller must repeat the operation at the new owner.
-                    if (_disowned) return false;
-                    if (saved) return true;
-#if !(UNITY_WEBGL && !UNITY_EDITOR)
-                    if (memoryOnly) return true;
-#endif
-                    // Keep the file gate until the failed candidate is gone
-                    // from the writer's source of truth. A later recovery
-                    // flush must publish the exact pre-fence clock. Restore
-                    // by entry identity: concurrent eviction, replacement or
-                    // removal must not resurrect a superseded occurrence.
-                    var restored = false;
-                    for (var i = 0; i < _entries.Count; i++)
-                    {
-                        SpoolEntry entry;
-                        if (!previous.TryGetValue(_entries[i], out entry)) continue;
-                        _totalRecordBytes += entry.RecordBytes - _entries[i].RecordBytes;
-                        _entries[i] = entry;
-                        restored = true;
-                    }
-                    if (restored)
-                    {
-#if !(UNITY_WEBGL && !UNITY_EDITOR)
-                        _rewriteOwed = true;
-                        _writeEpoch++;
-                        SignalWriter();
-#endif
-                    }
-                }
-                return false;
-            }
-        }
-
-        internal bool RestoreAnalyticsClocks(
-            IReadOnlyDictionary<string, KeyValuePair<ShardPilotAnalyticsClock, ShardPilotAnalyticsClock>> previous, bool persist)
-        {
-            lock (_fileGate)
-            {
-                var changed = false;
-                lock (_lock)
-                {
-                    if (_disowned) return false;
-                    for (var i = 0; i < _entries.Count; i++)
-                    {
-                        var entry = _entries[i];
-                        KeyValuePair<ShardPilotAnalyticsClock, ShardPilotAnalyticsClock> clocks;
-                        if (entry.Clock == null || !previous.TryGetValue(entry.Id, out clocks) ||
-                            entry.Clock.IntakeMs != clocks.Key.IntakeMs || entry.Clock.AmbiguousMs != clocks.Key.AmbiguousMs) continue;
-                        var replacement = new SpoolEntry(entry.Id, entry.Json, entry.Bytes, clocks.Value, entry.Basis);
-                        _totalRecordBytes += replacement.RecordBytes - entry.RecordBytes;
-                        _entries[i] = replacement;
-                        changed = true;
-                    }
-                    if (!changed && !persist) return true;
-#if !(UNITY_WEBGL && !UNITY_EDITOR)
-                    _rewriteOwed = true;
-                    _writeEpoch++;
-                    SignalWriter();
-#endif
-                }
-                // This state is known not to have been submitted. A failed
-                // disk write must retain the corrected memory and its debt.
-                if (!persist) return true;
-#if !(UNITY_WEBGL && !UNITY_EDITOR)
-                var cycle = RunWriteCycle();
-                lock (_lock) return !_disowned && cycle != WriteCycleResult.Failed;
-#else
-                lock (_lock) return !_disowned && TryWriteLocked(_entries);
-#endif
-            }
-        }
-
         /// <summary>
         /// Materializes the loaded entries as events ready for re-send: each
         /// carries its local retry clocks, original ID and verbatim
@@ -2240,10 +2069,10 @@ namespace ShardPilot
                 // migration rides a path that already rewrites.
                 var wasLegacyFormat = text != null &&
                     !text.StartsWith(DocumentHeaderV3Prefix, StringComparison.Ordinal);
-                bool droppedTornTail;
+                bool mustRewrite;
                 int fileMaxEvents;
                 long fileMaxBytes;
-                var entries = ParseDocument(text, out droppedTornTail, out fileMaxEvents, out fileMaxBytes);
+                var entries = ParseDocument(text, out mustRewrite, out fileMaxEvents, out fileMaxBytes);
                 if (entries == null)
                 {
                     // Corrupt or truncated: silently start clean.
@@ -2418,7 +2247,7 @@ namespace ShardPilot
                 // repairing -- evicting an event this run still considered live.
                 // Any repair therefore forces the reconciliation rewrite.
                 if (_entries.Count == entries.Count && repairedCount == 0 &&
-                    !wasLegacyFormat && !droppedTornTail && capsMatchFile)
+                    !wasLegacyFormat && !mustRewrite && capsMatchFile)
                 {
                     // The file is a v3 document holding exactly what was just
                     // committed, so the next append may extend it instead of
@@ -2480,21 +2309,22 @@ namespace ShardPilot
         /// the client can count and report conservative expiry by original ID.
         /// </summary>
         private static List<SpoolEntry> ParseDocument(
-            string text, out bool droppedTornTail, out int fileMaxEvents, out long fileMaxBytes)
+            string text, out bool mustRewrite, out int fileMaxEvents, out long fileMaxBytes)
         {
-            droppedTornTail = false;
+            mustRewrite = false;
             fileMaxEvents = 0;
             fileMaxBytes = 0;
             if (text != null && text.StartsWith(DocumentHeaderV3Prefix, StringComparison.Ordinal))
             {
-                return ParseRecords(text, out droppedTornTail, out fileMaxEvents, out fileMaxBytes);
+                return ParseRecords(text, out mustRewrite, out fileMaxEvents, out fileMaxBytes);
             }
 
             return ParseDocumentV1(text);
         }
 
         /// <summary>
-        /// Parses v3 records, reporting whether a TORN TAIL was dropped.
+        /// Parses v3 records, reporting whether the file must be rewritten: a
+        /// TORN TAIL was dropped, or the age of an event starts again.
         ///
         /// The caller needs that separately from the entry count, and the
         /// reason is the sharpest edge in this format: dropping the tail keeps
@@ -2510,11 +2340,12 @@ namespace ShardPilot
         /// clean before anything can extend it.
         /// </summary>
         private static List<SpoolEntry> ParseRecords(
-            string text, out bool droppedTornTail, out int fileMaxEvents, out long fileMaxBytes)
+            string text, out bool mustRewrite, out int fileMaxEvents, out long fileMaxBytes)
         {
-            droppedTornTail = false;
+            mustRewrite = false;
             fileMaxEvents = 0;
             fileMaxBytes = 0;
+            var now = ShardPilotAnalyticsClock.UnixMs(ShardPilotWaitClock.UtcNow);
             var entries = new List<SpoolEntry>();
             // The header line, then the records. A header not followed by a
             // terminator is a file torn before its first record: valid, and
@@ -2559,7 +2390,7 @@ namespace ShardPilot
                     // REPORTED, not merely skipped: the bytes are still on
                     // disk, so the file must be rewritten before it is
                     // appended to again. See the summary above.
-                    droppedTornTail = true;
+                    mustRewrite = true;
                     break;
                 }
 
@@ -2571,17 +2402,24 @@ namespace ShardPilot
                 }
 
                 ShardPilotAnalyticsClock clock = null;
-                // Two tab-delimited int64 clocks precede the untouched JSON.
+                // The intake time and a second int64, the time of the first try
+                // until 0.24.0 and zero since, precede the untouched JSON.
                 // JSON strings escape tabs, so framing never changes parser
                 // depth or any byte of the original wire envelope.
                 var firstTab = line.IndexOf('\t');
                 var secondTab = firstTab < 0 ? -1 : line.IndexOf('\t', firstTab + 1);
                 if (secondTab >= 0)
                 {
-                    long intake, ambiguous;
+                    long intake;
                     if (long.TryParse(line.Substring(0, firstTab), NumberStyles.Integer, CultureInfo.InvariantCulture, out intake) &&
-                        long.TryParse(line.Substring(firstTab + 1, secondTab - firstTab - 1), NumberStyles.Integer, CultureInfo.InvariantCulture, out ambiguous))
-                        clock = new ShardPilotAnalyticsClock(intake, ambiguous);
+                        long.TryParse(line.Substring(firstTab + 1, secondTab - firstTab - 1), NumberStyles.Integer, CultureInfo.InvariantCulture, out _))
+                    {
+                        clock = new ShardPilotAnalyticsClock(intake);
+                        // Taken before the device clock was set back: its age starts now, and the file keeps that.
+                        var aged = clock.NotAfter(now);
+                        mustRewrite |= aged != clock;
+                        clock = aged;
+                    }
                     line = line.Substring(secondTab + 1);
                 }
                 // An event of a player who did not object names its declaration before the envelope.
@@ -3741,8 +3579,7 @@ namespace ShardPilot
                     stored = quoted.ToString();
                 }
                 Record = (clock == null ? "0\t0\t" :
-                    clock.IntakeMs.ToString(CultureInfo.InvariantCulture) + "\t" +
-                    clock.AmbiguousMs.ToString(CultureInfo.InvariantCulture) + "\t") + (basis == null ? "" : basis + "\t") + stored;
+                    clock.IntakeMs.ToString(CultureInfo.InvariantCulture) + "\t0\t") + (basis == null ? "" : basis + "\t") + stored;
                 RecordBytes = Encoding.UTF8.GetByteCount(Record);
             }
 

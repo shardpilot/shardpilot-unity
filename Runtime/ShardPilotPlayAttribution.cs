@@ -24,7 +24,7 @@ namespace ShardPilot
         internal static void TickAttribution()
         {
             var work = _attribution;
-            if (work != null && !work.Tick(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()) && work == _attribution)
+            if (work != null && !work.Tick(ShardPilotAnalyticsClock.UnixMs(ShardPilotWaitClock.UtcNow)) && work == _attribution)
                 _attribution = null;
         }
 
@@ -125,7 +125,7 @@ namespace ShardPilot
             var queue = new ShardPilotAttributionQueue(_config, _settingsStore, current, connect,
                 _httpSender ?? new ShardPilotUnityHttpRequestSender(), apple);
             if (!queue.Begin((granted ? "grant:" : "deny:") + choiceId, granted ? policyVersion : null, granted ? evidenceRef : null,
-                DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()))
+                ShardPilotAnalyticsClock.UnixMs(ShardPilotWaitClock.UtcNow), ShardPilotAnalyticsClock.UnixMs(_utcNow())))
                 return new ShardPilotResult(false, apple == null ? "play_storage_unavailable" : "apple_storage_unavailable", true);
             work = queue;
             return ShardPilotResult.Ok;
