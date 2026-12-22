@@ -1,38 +1,22 @@
 # Changelog
 
-## [0.23.0-alpha]
+## [0.23.1-alpha]
 
 ### Added
 
-- The first admitted event in a client session triggers delivery without
-  waiting for the flush interval. Subsequent events use normal batching.
-- A pause during an admitted client session reports `app.backgrounded`
-  with the session's active seconds unless the host already reported it.
-  After saving eligible events, the worker attempts pending batches
-  immediately. Android and iOS can upload without another frame.
-  Delivery remains subject to consent, retry deadlines and OS limits.
-  Replay keeps event IDs and withdrawal still discards pending analytics.
-- The Pause Delivery sample measures the last 20 synthetic events on a phone.
+- In the Unity Editor and development builds, the SDK now logs concise onboarding notices once each for the first event blocked by an unknown analytics choice, the first confirmed batch delivery, and the first refused request (using a closed allowlist of refusal codes and sanitized scope names). Release builds stay silent.
 
 ### Changed
 
-- The Basic Telemetry sample waits for the player's analytics choice and
-  starts its first session only after the SDK accepts a grant.
-
-- Spool replay tests now verify accepted counts for both single-event and
-  multi-event batches. SDK behavior is unchanged.
-
-- The token recovery test now observes the failed dispatch and its diagnostic
-  together before checking receipt retention. SDK behavior is unchanged.
-
-- Receipt tests now coordinate simulated write failures with store recovery.
-  Runtime consent and delivery behavior are unchanged.
-
-- WebGL players now receive completed Promotions requests by callback, removing repeated browser checks while a lineup or creative downloads.
-- Android exit history now uses a Java source plug-in compiled with Android SDK Platform 30 or newer. See the [Android exit history guide](Documentation~/android-exit-history.md) for minified builds.
+- Replaced the long root `README.md` with a concise quickstart covering installation, a consent-first session example matching `Samples~/BasicTelemetry/ShardPilotQuickstart.cs`, DebugView verification, and troubleshooting. Moved the complete SDK reference to `Documentation~/sdk-reference.md`.
 
 ### Fixed
 
-- A Promotions impression shown while a replacement session is being saved
-  now counts toward the new session's cap when the replacement succeeds.
-  A refused replacement keeps the previous session's cap.
+- Android and iOS now select the pause transport as soon as the app
+  enters the background. When `app.backgrounded` fills a batch, even
+  at a batch size of one, sending can proceed without another frame
+  while the SDK saves pending events. Retry and consent rules still apply.
+- After the app resumes, queued batches use the foreground transport again.
+  If saving the queue fails during a pause, the SDK still attempts to send
+  events held only in memory. Events already saved on disk retain their
+  retry protection.

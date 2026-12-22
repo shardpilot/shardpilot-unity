@@ -1211,12 +1211,26 @@ namespace ShardPilot
             }
         }
 
+        // Called under the file gate, outside the memory lock. An unreadable
+        // file cannot prove absence. Use the same records as startup replay.
+        private bool NoDiskCopy(Dictionary<string, ShardPilotAnalyticsClock> clocks)
+        {
+            try
+            {
+                var entries = ParseDocument(File.ReadAllText(_path), out _, out _, out _);
+                return entries != null && !entries.Exists(entry => clocks.ContainsKey(entry.Id));
+            }
+            catch (FileNotFoundException) { return true; }
+            catch (DirectoryNotFoundException) { return true; }
+            catch (Exception) { return false; }
+        }
+
         /// <summary>
         /// Fences retry metadata for already retained entries through the normal
         /// writer. This never appends or evicts events. Track callers still use
         /// only the memory lock while the writer performs I/O.
         /// </summary>
-        public bool PersistAnalyticsClocks(IReadOnlyList<ShardPilotEvent> events)
+        public bool PersistAnalyticsClocks(IReadOnlyList<ShardPilotEvent> events, bool paused = false)
         {
             var clocks = new Dictionary<string, ShardPilotAnalyticsClock>(StringComparer.Ordinal);
             for (var i = 0; i < events.Count; i++)
@@ -1262,6 +1276,10 @@ namespace ShardPilot
                 AnalyticsClockBeforeWriteHookForTesting?.Invoke();
                 var cycle = RunWriteCycle();
                 var saved = cycle == WriteCycleResult.Written || cycle == WriteCycleResult.Idle;
+                // A failed pause snapshot can leave these IDs only in memory.
+                // Keep their attempt clocks and the writer's retry debt. Any
+                // replayable disk copy still needs its clock written first.
+                var memoryOnly = paused && cycle == WriteCycleResult.Failed && NoDiskCopy(clocks);
 #else
                 bool saved;
                 lock (_lock) saved = !changed || TryWriteLocked(_entries);
@@ -1272,6 +1290,9 @@ namespace ShardPilot
                     // The caller must repeat the operation at the new owner.
                     if (_disowned) return false;
                     if (saved) return true;
+#if !(UNITY_WEBGL && !UNITY_EDITOR)
+                    if (memoryOnly) return true;
+#endif
                     // Keep the file gate until the failed candidate is gone
                     // from the writer's source of truth. A later recovery
                     // flush must publish the exact pre-fence clock. Restore

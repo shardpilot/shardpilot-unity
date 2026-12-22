@@ -190,6 +190,7 @@ namespace ShardPilot
                 return false;
             }
 
+            var notifyUnknownChoice = false;
             lock (_gate)
             {
                 if (_closed)
@@ -200,12 +201,18 @@ namespace ShardPilot
 
                 if (!TypedAnalyticsAdmittedLocked(eventName))
                 {
-                    error = ShardPilotConsent.IsDeniedState(_consentState)
-                        ? ShardPilotConsent.DeniedError
-                        : ShardPilotConsent.UnknownError;
+                    notifyUnknownChoice = !ShardPilotConsent.IsDeniedState(_consentState);
+                    error = notifyUnknownChoice
+                        ? ShardPilotConsent.UnknownError
+                        : ShardPilotConsent.DeniedError;
                     _stats.RecordRefusal(error);
-                    return false;
                 }
+            }
+
+            if (error != null)
+            {
+                if (notifyUnknownChoice) ShardPilotEditorMessages.NotifyChoice();
+                return false;
             }
 
             string refusal = null;

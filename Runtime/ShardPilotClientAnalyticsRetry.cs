@@ -168,8 +168,10 @@ namespace ShardPilot
                     if (!WithActiveEventSpool(owner => owner._spool.AdoptAnalyticsClocks(batch)))
                         throw new ShardPilotAnalyticsClockWriteException();
                 FilterAnalyticsAge(batch);
+                bool paused;
                 lock (_gate)
                 {
+                    paused = _backgroundedAtUtc != default(DateTime);
                     handoff.SentCount = batch.Count;
                     if (epoch.Value != _consentDenialEpoch || !AnalyticsAdmittedLocked)
                         return false;
@@ -183,7 +185,7 @@ namespace ShardPilot
                         ev.AnalyticsClock = clock.WithAmbiguous(now);
                     }
                 }
-                if (!WithActiveEventSpool(owner => owner._spool.PersistAnalyticsClocks(batch)))
+                if (!WithActiveEventSpool(owner => owner._spool.PersistAnalyticsClocks(batch, paused)))
                 {
                     RollbackAnalyticsAttempt(handoff, false);
                     throw new ShardPilotAnalyticsClockWriteException();

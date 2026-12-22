@@ -3587,6 +3587,9 @@ namespace ShardPilot
                         }
                         _sessionPause = null;
                         _backgroundedAtUtc = default(DateTime);
+#if !UNITY_WEBGL || UNITY_EDITOR
+                        _backgroundDrainThrough = -1;
+#endif
                         _resumeGeneration++;
                     }
                 }
@@ -3630,9 +3633,11 @@ namespace ShardPilot
                 }
                 if (!AnalyticsAdmittedLocked)
                 {
-                    error = ShardPilotConsent.IsDeniedState(_consentState)
-                        ? ShardPilotConsent.DeniedError : ShardPilotConsent.UnknownError;
+                    var unknownConsent = !ShardPilotConsent.IsDeniedState(_consentState);
+                    error = unknownConsent
+                        ? ShardPilotConsent.UnknownError : ShardPilotConsent.DeniedError;
                     _stats.RecordRefusal(error);
+                    if (unknownConsent) goto NotifyUnknownChoice;
                     return false;
                 }
                 if (IsReservedCustomEventName(name))
@@ -3649,6 +3654,10 @@ namespace ShardPilot
                 }
             }
             return EnqueueEvent(ev, name, out error);
+
+        NotifyUnknownChoice:
+            ShardPilotEditorMessages.NotifyChoice();
+            return false;
         }
 
         private static string NormalizeCustomEventName(string name)
@@ -5062,10 +5071,12 @@ namespace ShardPilot
                 {
                     // Both denied flavors (chosen and forced-minor) refuse
                     // with the SAME consent_denied reason.
+                    var unknownConsent = !ShardPilotConsent.IsDeniedState(_consentState);
                     _stats.RecordRefusal(
-                        ShardPilotConsent.IsDeniedState(_consentState)
-                            ? ShardPilotConsent.DeniedError
-                            : ShardPilotConsent.UnknownError);
+                        unknownConsent
+                            ? ShardPilotConsent.UnknownError
+                            : ShardPilotConsent.DeniedError);
+                    if (unknownConsent) goto NotifyPreparedUnknownChoice;
                     return false;
                 }
 
@@ -5220,6 +5231,10 @@ namespace ShardPilot
 
             WakeWorker();
             return true;
+
+        NotifyPreparedUnknownChoice:
+            ShardPilotEditorMessages.NotifyChoice();
+            return false;
         }
 
         /// <summary>
@@ -13536,7 +13551,9 @@ namespace ShardPilot
         {
             try { RecordBackgroundIfNeeded(); }
             catch (Exception ex) { SafeLog("shardpilot background event skipped: {0}", ex.Message); }
-            PersistPendingEvents();
+            // The queued events may be the only copy after a failed snapshot.
+            try { PersistPendingEvents(); }
+            catch (Exception) { SafeLog("shardpilot pause snapshot failed"); }
 #if !UNITY_WEBGL || UNITY_EDITOR
             lock (_gate)
             {
@@ -17581,7 +17598,11 @@ namespace ShardPilot
             {
                 if (consentEpoch.Value != _consentDenialEpoch) return null;
 #if !UNITY_WEBGL || UNITY_EDITOR
-                request.BackgroundDrain = batch.Count != 0 && batch[0].IntakeSequence <= _backgroundDrainThrough;
+                // The pause transition is recorded before app.backgrounded can fill
+                // a batch. A full batch can reach this point while persistence is
+                // still running, before the partial-batch drain boundary is set.
+                request.BackgroundDrain = batch.Count != 0 &&
+                    (_backgroundedAtUtc != default(DateTime) || batch[0].IntakeSequence <= _backgroundDrainThrough);
 #endif
                 if (handoff != null)
                 {
@@ -17688,6 +17709,20 @@ namespace ShardPilot
             // starts from scratch on the next failure.
             _publishBackoffAttempts = 0;
             _stats.RecordBatch(result, count);
+            if (result != null)
+            {
+                if (result.Accepted > 0)
+                {
+                    ShardPilotEditorMessages.NotifyConnected(_config);
+                }
+                else if (result.Rejected > 0)
+                {
+                    var firstCode = result.NonAcceptedOutcomes != null && result.NonAcceptedOutcomes.Count > 0
+                        ? result.NonAcceptedOutcomes[0].Code
+                        : null;
+                    ShardPilotEditorMessages.NotifyRefused(_config, 202, firstCode);
+                }
+            }
             RecordRejections(batch, result, requestBearer);
             SurfaceNonAcceptedOutcomes(result, requestBearer);
 
@@ -18062,6 +18097,10 @@ namespace ShardPilot
             }
 
             _stats.RecordFailure(message);
+            if (ex is ShardPilotHttpStatusException refusedStatus)
+            {
+                ShardPilotEditorMessages.NotifyRefused(_config, refusedStatus.StatusCode, refusedStatus.ErrorCode);
+            }
             SafeLogAt(ShardPilotLogLevel.Error, null, "shardpilot batch publish failed: {0}", message);
             if (IsSchemaRevisionMismatch(ex))
             {
