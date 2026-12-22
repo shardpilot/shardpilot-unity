@@ -159,24 +159,44 @@ namespace ShardPilot
                                         ShardPilotNonObjection.Response(decoded, out _) != null;
                                 }
                                 catch { /* Invalid acknowledgement encoding is terminal. */ }
-                                lock (_gate)
+                                if (valid)
                                 {
-                                    current = refusal();
-                                    // Events of an episode with an earlier answer were sent already: a wait of theirs is the server's own.
-                                    if (current == null && valid && _nonObjectionAdmission?.Acknowledged == false)
-                                        _nonObjectionAdmission.Acknowledged = _nonObjectionAcknowledgedNow = true;
-                                }
-                                if (current == null)
-                                {
-                                    if (valid)
+                                    // Retire and persist the outbox entry before opening the batch gate
+                                    // and waking the worker: RemoveFromMirror marks the outbox dirty until
+                                    // PersistConsentOutbox completes, and a woken worker that enters
+                                    // PrepareAnalyticsRequest during that gap would see an unpersisted
+                                    // outbox and drop the waiting batch.
+                                    if (!RetireNonObjection(retained, refusal))
                                     {
-                                        RememberNonObjection(mark);
-                                        // A denial that came meanwhile has cleared this, and it must stay cleared.
-                                        if (denialEpoch != Interlocked.Read(ref _consentDenialEpoch)) RememberNonObjection(string.Empty);
-                                        WakeWorker();
+                                        current = refusal() ?? "non_objection_superseded";
                                     }
-                                    else EndNonObjection(generation);
-                                    if (!RetireNonObjection(retained, refusal)) current = refusal() ?? "non_objection_superseded";
+                                    else
+                                    {
+                                        retained = null;
+                                        lock (_gate)
+                                        {
+                                            current = refusal();
+                                            // Events of an episode with an earlier answer were sent already: a wait of theirs is the server's own.
+                                            if (current == null && _nonObjectionAdmission?.Acknowledged == false)
+                                                _nonObjectionAdmission.Acknowledged = _nonObjectionAcknowledgedNow = true;
+                                        }
+                                        if (current == null)
+                                        {
+                                            RememberNonObjection(mark);
+                                            // A denial that came meanwhile has cleared this, and it must stay cleared.
+                                            if (denialEpoch != Interlocked.Read(ref _consentDenialEpoch)) RememberNonObjection(string.Empty);
+                                            WakeWorker();
+                                        }
+                                    }
+                                }
+                                else
+                                {
+                                    lock (_gate) current = refusal();
+                                    if (current == null)
+                                    {
+                                        EndNonObjection(generation);
+                                        if (!RetireNonObjection(retained, refusal)) current = refusal() ?? "non_objection_superseded";
+                                    }
                                 }
                                 leave(current != null ? refused(current) : valid ? ShardPilotResult.Ok : refused("non_objection_response_invalid"));
                                 return;

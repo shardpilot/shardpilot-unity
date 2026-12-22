@@ -19,7 +19,7 @@ namespace ShardPilot
         private readonly ShardPilotConfig _config;
         private IPlayReferrerConnection _play;
         private ShardPilotHttpRequest _flight;
-        private long _deadline, _next, _at, _ahead;
+        private long _deadline, _next, _since, _at, _ahead;
         private int _failures;
         private string _first, _decision, _choice, _signal, _witness = "";
         private string _version = "", _build = "";
@@ -61,7 +61,7 @@ namespace ShardPilot
             ["version"] = _version, ["build"] = _build,
             ["at"] = _at, ["captured"] = _captured, ["witness"] = _witness,
             ["approved"] = _approved, ["submitted"] = _submitted,
-            ["signal"] = _signal, ["next"] = _next, ["failures"] = _failures
+            ["signal"] = _signal, ["next"] = _next, ["since"] = _since, ["failures"] = _failures
         });
 
         private void Save()
@@ -75,7 +75,7 @@ namespace ShardPilot
             if (stored.Length <= 64 || stored.Length > 32768) return false;
             var body = stored.Substring(64);
             if (Digest(_key + body) != stored.Substring(0, 64) ||
-                !ShardPilotJsonParser.TryParseUniqueObject(body, out var fields, out _) || fields.Count != 13)
+                !ShardPilotJsonParser.TryParseUniqueObject(body, out var fields, out _) || fields.Count is not (13 or 14))
                 return false;
             if (fields["version"] is not string version || fields["build"] is not string build ||
                 ShardPilotAttributionWire.ReleaseLabel(version) != version ||
@@ -91,6 +91,7 @@ namespace ShardPilot
             _choice = (string)fields["choice"];
             _signal = (string)fields["signal"];
             _next = (long)fields["next"];
+            _since = fields.TryGetValue("since", out var since) ? (long)since : 0; // absent before 0.24.2
             _failures = checked((int)(long)fields["failures"]);
             return (_first == "" || Guid.TryParseExact(_first, "D", out _)) && _witness != null && _at >= 0 &&
                 _next >= 0 && _failures >= 0 && _failures <= 10 && _choice != null && _signal != null;
@@ -174,6 +175,7 @@ namespace ShardPilot
             int delay = Math.Min(900, 1 << _failures);
             long retryAt = now + 1000L * Math.Max(after, delay) + new Random().Next(delay * 500);
             _next = PendingInstall ? Math.Max(_next, retryAt) : retryAt;
+            _since = now;
             Save();
         }
 
@@ -183,8 +185,9 @@ namespace ShardPilot
         {
             try
             {
-                // A wait is a day at most: a longer one was saved before the device clock was set back.
-                if (_next - now > 87000000L) _next = now;
+                // The device clock was set back since the wait was saved: now is before the moment it was set (a minute
+                // spares the reply that lands between two frames), or it is longer than any wait can be. It is over.
+                if (now < _since - 60000 || _next - now > 87000000L) _next = _since = now;
                 if (!Live) Stop();
                 else if (PlayExpired(now)) Finish();
                 else if (_flight != null) { if (now >= _deadline) Retry(now); }

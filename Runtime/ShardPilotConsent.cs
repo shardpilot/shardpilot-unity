@@ -245,6 +245,7 @@ namespace ShardPilot
         internal const long MaxConsentDecisionSeq = long.MaxValue - 1;
 
         private static long _decisionSeqCounter;
+        private static long _decisionTimeFloor;
 
         /// <summary>
         /// The receipt <c>reason</c> a forced-minor denial carries — the only
@@ -537,6 +538,7 @@ namespace ShardPilot
             RecordSessionGrantDecision(null);
             RecordSessionDenialDecision(null);
             Interlocked.Exchange(ref _decisionSeqCounter, 0);
+            Interlocked.Exchange(ref _decisionTimeFloor, 0);
             lock (DowngradeGate)
             {
                 PendingDowngradeStores.Clear();
@@ -1150,7 +1152,7 @@ namespace ShardPilot
         /// <summary>
         /// Mints the next process-wide decision sequence — strictly
         /// monotonic within the process, floored at boot by
-        /// <see cref="RaiseDecisionSeqFloor"/>, and SATURATING at
+        /// <see cref="RaiseDecisionFloor"/>, and SATURATING at
         /// <see cref="MaxConsentDecisionSeq"/> (a saturated mint keeps
         /// re-issuing the ceiling: pair comparisons then fall back to the
         /// stamp, which stays honest).
@@ -1169,6 +1171,33 @@ namespace ShardPilot
         }
 
         /// <summary>
+        /// The time of a new decision: now, but later than every decision this install knows,
+        /// whatever the device clock says. The service and the next launch keep the later of two
+        /// decisions, so after a clock that was set back the player's new answer would lose.
+        /// </summary>
+        internal static DateTime NextDecisionTime()
+        {
+            while (true)
+            {
+                var last = Interlocked.Read(ref _decisionTimeFloor);
+                var next = Math.Min(Math.Max(DateTime.UtcNow.Ticks, last + TimeSpan.TicksPerMillisecond), DateTime.MaxValue.Ticks);
+                if (Interlocked.CompareExchange(ref _decisionTimeFloor, next, last) == last)
+                {
+                    return new DateTime(next, DateTimeKind.Utc);
+                }
+            }
+        }
+
+        private static void RaiseDecisionTimeFloor(long ticks)
+        {
+            long last;
+            while ((last = Interlocked.Read(ref _decisionTimeFloor)) < ticks &&
+                Interlocked.CompareExchange(ref _decisionTimeFloor, ticks, last) != last)
+            {
+            }
+        }
+
+        /// <summary>
         /// Raises the mint floor to at least <paramref name="floor"/> —
         /// called at boot with the max of the restored record's seq, the
         /// marker's seq (a FOREIGN marker's included: its actor may return
@@ -1176,8 +1205,9 @@ namespace ShardPilot
         /// and every retained receipt's seq. Negative floors are ignored;
         /// values above the ceiling clamp.
         /// </summary>
-        internal static void RaiseDecisionSeqFloor(long floor)
+        internal static void RaiseDecisionFloor(long floor, string decidedAt)
         {
+            RaiseDecisionTimeFloor(ShardPilotConsentOutbox.ParseReceiptTimestamp(decidedAt)?.Ticks ?? 0);
             if (floor <= 0)
             {
                 return;

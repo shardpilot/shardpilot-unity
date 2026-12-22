@@ -9,7 +9,7 @@ Requires Unity `2022.3` or later. Add the package to your project's Packages/man
 ```json
 {
   "dependencies": {
-    "com.shardpilot.unity": "https://github.com/shardpilot/shardpilot-unity.git#v0.24.1-alpha"
+    "com.shardpilot.unity": "https://github.com/shardpilot/shardpilot-unity.git#v0.24.2-alpha"
   }
 }
 ```

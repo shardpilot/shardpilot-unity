@@ -1,27 +1,20 @@
 # Changelog
 
-## [0.24.1-alpha]
+## [0.24.2-alpha]
 
 ### Fixed
 
-- **A device without free storage is heard.** Before each batch of saved events
-  the SDK stored the time of the try, and without that write it sent nothing.
-  Sending never waits for the disk now.
-- **An event stays deliverable for the full seven days.** An event whose first
-  try got no answer was deleted 15 minutes later, so a player whose network
-  failed for a quarter of an hour lost it. It is repeated under its id now, and
-  counts once by it.
-- **Saved events survive a device clock that is set back.** When the player or
-  the network corrected a clock that was ahead, every event taken before the
-  correction counted as expired and was deleted. Its age starts again now.
-- **A wait no longer grows when the clock is set back:** the flush interval,
-  `Retry-After`, the backoff after an error and the waits of consent receipts,
-  crash reports, remote config, experiments and attribution go on by the
-  elapsed time. A wait saved by an earlier launch is never longer than its own
-  maximum.
-- **Times named by a server are judged by the server's clock,** learned from
-  the `Date` of its replies: the end of a token, `Retry-After` as a date and
-  the end of a promotion holdout. A device a day ahead no longer asks your
-  token provider for a new token with every batch.
-- A pending install attribution is no longer given up when the clock is set
-  back after the first open.
+- **A player's new answer about analytics is dated after the previous one**, also
+  when the device clock was set back in between. The service and the next launch
+  keep the later of two answers, so an older one could win: a new consent stayed
+  without effect, and a refusal whose own record could not be written was
+  forgotten at the next launch.
+- **A saved wait ends when the device clock was set back** behind the moment it
+  was set. `Retry-After` of crash reports and of the install report, and the
+  retry of a refused consent, could hold for up to a day more.
+- **Replacing the SDK client in the same session no longer saves events from the
+  old non-objection declaration.** Events already picked up to send before the
+  replacement could still be written to disk after the old declaration ended.
+- **Events taken while a non-objection declaration is being recorded are not
+  dropped when the service replies.** The SDK finishes updating its saved
+  receipt record before sending the waiting events.

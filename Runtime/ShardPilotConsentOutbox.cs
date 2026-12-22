@@ -79,6 +79,7 @@ namespace ShardPilot
         // policy refusal also requires a new start before another attempt.
         internal bool HoldGrantUntilRestart;
         internal long GrantRetryTicks;
+        internal long GrantRetrySetTicks;
         internal int GrantRetryAttempt;
         internal bool GrantEmittedKind;
 
@@ -414,7 +415,9 @@ namespace ShardPilot
 
                     var seconds = Math.Min(3600, 60 * (1 << receipt.GrantRetryAttempt) * (1 + jitter));
                     seconds = Math.Max(seconds, Math.Min(86400, retryAfter));
-                    receipt.GrantRetryTicks = ShardPilotWaitClock.UtcNow.AddSeconds(seconds).Ticks;
+                    var now = ShardPilotWaitClock.UtcNow;
+                    receipt.GrantRetryTicks = now.AddSeconds(seconds).Ticks;
+                    receipt.GrantRetrySetTicks = now.Ticks;
                     receipt.GrantRetryAttempt = Math.Min(6, receipt.GrantRetryAttempt + 1);
                     receipt.GrantEmittedKind = emitKind;
                     receipt.HoldGrantUntilRestart = holdUntilRestart;
@@ -2052,9 +2055,11 @@ namespace ShardPilot
                     attempt < 1 || attempt > 6 ||
                     !value.TryGetValue("grant_emitted_kind", out var kind) || !(kind is bool emitted))
                     return null;
-                // Further ahead than any wait: the device clock was set back since. The retry is due now.
+                // Further ahead than any wait, or before the moment it was set: the device clock was set back
+                // since. The retry is due now.
                 var now = ShardPilotWaitClock.UtcNow;
-                entry.GrantRetryTicks = deadline > now.AddDays(1).Ticks ? now.Ticks : deadline;
+                if (value.TryGetValue("grant_retry_set_ticks", out var since) && since is long set) entry.GrantRetrySetTicks = set;
+                entry.GrantRetryTicks = deadline > now.AddDays(1).Ticks || now.Ticks < entry.GrantRetrySetTicks ? now.Ticks : deadline;
                 entry.GrantRetryAttempt = (int)attempt;
                 entry.GrantEmittedKind = emitted;
             }
@@ -2307,6 +2312,7 @@ namespace ShardPilot
                 if (entry.GrantRetryTicks > 0)
                 {
                     builder.Append(",\"grant_retry_ticks\":").Append(entry.GrantRetryTicks.ToString(CultureInfo.InvariantCulture));
+                    builder.Append(",\"grant_retry_set_ticks\":").Append(entry.GrantRetrySetTicks.ToString(CultureInfo.InvariantCulture));
                     builder.Append(",\"grant_retry_attempt\":").Append(entry.GrantRetryAttempt.ToString(CultureInfo.InvariantCulture));
                     builder.Append(",\"grant_emitted_kind\":").Append(entry.GrantEmittedKind ? "true" : "false");
                 }

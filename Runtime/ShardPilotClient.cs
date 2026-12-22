@@ -1487,7 +1487,7 @@ namespace ShardPilot
                     _settingsStore, out restoredRecordReadFailed);
                 if (!_restoredConsentRecord.Legacy)
                 {
-                    ShardPilotConsent.RaiseDecisionSeqFloor(_restoredConsentRecord.DecisionSeq);
+                    ShardPilotConsent.RaiseDecisionFloor(_restoredConsentRecord.DecisionSeq, _restoredConsentRecord.DecidedAt);
                 }
 
                 // An earlier client in this process tore down with this
@@ -1530,7 +1530,7 @@ namespace ShardPilot
                 // fail to outrank a stored pair.
                 if (owed != null && !owed.Legacy)
                 {
-                    ShardPilotConsent.RaiseDecisionSeqFloor(owed.DecisionSeq);
+                    ShardPilotConsent.RaiseDecisionFloor(owed.DecisionSeq, owed.DecidedAt);
                 }
 
                 // An unreadable BACKUP takes the same transient fail-closed arm
@@ -1569,7 +1569,7 @@ namespace ShardPilot
                     // after this relaunch.
                     if (denialMarker != null && !denialMarker.Legacy)
                     {
-                        ShardPilotConsent.RaiseDecisionSeqFloor(denialMarker.DecisionSeq);
+                        ShardPilotConsent.RaiseDecisionFloor(denialMarker.DecisionSeq, denialMarker.DecidedAt);
                     }
 
                     denialMarker = owed;
@@ -1590,7 +1590,7 @@ namespace ShardPilot
                     // outrank it.
                     if (!denialMarker.Legacy)
                     {
-                        ShardPilotConsent.RaiseDecisionSeqFloor(denialMarker.DecisionSeq);
+                        ShardPilotConsent.RaiseDecisionFloor(denialMarker.DecisionSeq, denialMarker.DecidedAt);
                     }
 
                     // Actor scope: the FOREIGN exemption (inert AND kept —
@@ -1624,8 +1624,8 @@ namespace ShardPilot
                                 _settingsStore, out regateReadFailed);
                             if (!_restoredConsentRecord.Legacy)
                             {
-                                ShardPilotConsent.RaiseDecisionSeqFloor(
-                                    _restoredConsentRecord.DecisionSeq);
+                                ShardPilotConsent.RaiseDecisionFloor(
+                                    _restoredConsentRecord.DecisionSeq, _restoredConsentRecord.DecidedAt);
                             }
 
                             if (!regateReadFailed &&
@@ -1733,8 +1733,8 @@ namespace ShardPilot
                                             // on disk.
                                             if (!current.Legacy)
                                             {
-                                                ShardPilotConsent.RaiseDecisionSeqFloor(
-                                                    current.DecisionSeq);
+                                                ShardPilotConsent.RaiseDecisionFloor(
+                                                    current.DecisionSeq, current.DecidedAt);
                                             }
 
                                             ApplyConsentState(current.State);
@@ -1829,7 +1829,7 @@ namespace ShardPilot
                                         // stored.
                                         if (!fresh.Legacy)
                                         {
-                                            ShardPilotConsent.RaiseDecisionSeqFloor(fresh.DecisionSeq);
+                                            ShardPilotConsent.RaiseDecisionFloor(fresh.DecisionSeq, fresh.DecidedAt);
                                         }
 
                                         denialMarker = fresh;
@@ -2183,7 +2183,7 @@ namespace ShardPilot
             // safe direction (a floor kept low risks pair collisions).
             foreach (var retained in _consentOutbox.SnapshotEntries())
             {
-                ShardPilotConsent.RaiseDecisionSeqFloor(retained.DecisionSeq);
+                ShardPilotConsent.RaiseDecisionFloor(retained.DecisionSeq, retained.DecidedAt);
             }
 
             // BELT against a stale granted record: the
@@ -2251,7 +2251,7 @@ namespace ShardPilot
                     var beltBase = ShardPilotConsent.LoadRecord(_settingsStore, out beltReadFailed);
                     if (!beltBase.Legacy)
                     {
-                        ShardPilotConsent.RaiseDecisionSeqFloor(beltBase.DecisionSeq);
+                        ShardPilotConsent.RaiseDecisionFloor(beltBase.DecisionSeq, beltBase.DecidedAt);
                     }
 
                     // A record that changed under the gate (a concurrent
@@ -4792,14 +4792,20 @@ namespace ShardPilot
         }
 
         /// <summary>Copies events into a snapshot list, skipping condemned
-        /// facts: a spool insurance append or a persist snapshot must not
-        /// put a withdrawn fact (back) on disk. Caller must hold
+        /// facts and events from a retired non-objection declaration: a spool
+        /// insurance append or a persist snapshot must not put a withdrawn
+        /// fact or retired-basis event (back) on disk. Caller must hold
         /// <c>_gate</c>.</summary>
         private void AddUncondemnedLocked(List<ShardPilotEvent> target, IEnumerable<ShardPilotEvent> source)
         {
             foreach (var ev in source)
             {
-                if (ev != null && !string.IsNullOrEmpty(ev.Id) &&
+                if (ev == null || !BasisEventOwnedLocked(ev))
+                {
+                    continue;
+                }
+
+                if (!string.IsNullOrEmpty(ev.Id) &&
                     ((_condemnedFactIds.Count > 0 && _condemnedFactIds.Contains(ev.Id)) ||
                      (_condemnedBatchOverflow.Count > 0 && _condemnedBatchOverflow.Contains(ev.Id))))
                 {
@@ -8753,7 +8759,7 @@ namespace ShardPilot
             // the seq disambiguates decisions
             // sharing a stamp, and every durable artifact of this decision
             // — record, receipt, denial marker — carries the same pair.
-            var decidedAtUtc = DateTime.UtcNow;
+            var decidedAtUtc = ShardPilotConsent.NextDecisionTime();
             var decidedAtStamp = ShardPilotJson.FormatTimestamp(decidedAtUtc);
             var decisionSeq = ShardPilotConsent.NextDecisionSeq();
             var entry = CreateConsentReceiptEntry(
@@ -10496,7 +10502,7 @@ namespace ShardPilot
                     // retained pair.
                     foreach (var retained in _consentOutbox.SnapshotEntries())
                     {
-                        ShardPilotConsent.RaiseDecisionSeqFloor(retained.DecisionSeq);
+                        ShardPilotConsent.RaiseDecisionFloor(retained.DecisionSeq, retained.DecidedAt);
                     }
 
                     if (_consentDecisionGeneration != 0)
@@ -10521,7 +10527,7 @@ namespace ShardPilot
                     var beltBase = ShardPilotConsent.LoadRecord(_settingsStore, out beltReadFailed);
                     if (!beltBase.Legacy)
                     {
-                        ShardPilotConsent.RaiseDecisionSeqFloor(beltBase.DecisionSeq);
+                        ShardPilotConsent.RaiseDecisionFloor(beltBase.DecisionSeq, beltBase.DecidedAt);
                     }
 
                     if (beltReadFailed ||
@@ -12124,7 +12130,7 @@ namespace ShardPilot
                     {
                         // The floor every recovered witness raises: a mint after
                         // this must outrank what is actually stored.
-                        ShardPilotConsent.RaiseDecisionSeqFloor(stored.DecisionSeq);
+                        ShardPilotConsent.RaiseDecisionFloor(stored.DecisionSeq, stored.DecidedAt);
                     }
 
                     if (ShardPilotConsent.IsDeniedState(_consentState))
@@ -13696,6 +13702,10 @@ namespace ShardPilot
                     }
 
                     AddUncondemnedLocked(handoff, _queue);
+                    if (handoff.Count == 0)
+                    {
+                        return PersistOutcome.Nothing;
+                    }
 
                     // Counted like a local append: the successor writes this
                     // snapshot to the SHARED spool file, so a sentinel purge
@@ -13780,6 +13790,10 @@ namespace ShardPilot
                     }
 
                     AddUncondemnedLocked(pending, _queue);
+                    if (pending.Count == 0)
+                    {
+                        return PersistOutcome.Nothing;
+                    }
 
                     // Arm the settlement recorder for the duration of the
                     // unlocked append below: any part of this snapshot — the

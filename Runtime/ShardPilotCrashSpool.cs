@@ -1031,7 +1031,8 @@ namespace ShardPilot
 
             try
             {
-                var max = ShardPilotWaitClock.UtcNow.AddSeconds(MaxRetryAfterSeconds);
+                var now = ShardPilotWaitClock.UtcNow;
+                var max = now.AddSeconds(MaxRetryAfterSeconds);
                 if (deadlineUtc > max)
                 {
                     deadlineUtc = max;
@@ -1040,7 +1041,9 @@ namespace ShardPilot
                 var seconds = (long)(deadlineUtc - UnixEpoch).TotalSeconds;
                 lock (RetryAfterMarkerLock)
                 {
-                    if (ReadRetryAfterDeadline(store, config, fatalReserve) < UnixEpoch.AddSeconds(seconds)) store.Set(RetryAfterMarkerKey(config, fatalReserve), seconds.ToString(CultureInfo.InvariantCulture));
+                    if (ReadRetryAfterDeadline(store, config, fatalReserve) < UnixEpoch.AddSeconds(seconds)) store.Set(RetryAfterMarkerKey(config, fatalReserve),
+                        seconds.ToString(CultureInfo.InvariantCulture) + " " +
+                        ((long)(now - UnixEpoch).TotalSeconds).ToString(CultureInfo.InvariantCulture));
                 }
             }
             catch
@@ -1087,8 +1090,11 @@ namespace ShardPilot
                     return DateTime.MinValue;
                 }
 
-                long seconds;
-                if (!long.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out seconds))
+                // The end of the wait, and the moment it was set. Earlier versions wrote the end alone.
+                var parts = raw.Split(' ');
+                long seconds, since = 0;
+                if (parts.Length > 2 || !long.TryParse(parts[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out seconds) ||
+                    (parts.Length == 2 && !long.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out since)))
                 {
                     ClearMarkerKey(store, key);
                     return DateTime.MinValue;
@@ -1096,7 +1102,8 @@ namespace ShardPilot
 
                 var deadline = UnixEpoch.AddSeconds(seconds);
                 var now = ShardPilotWaitClock.UtcNow;
-                if (deadline <= now || deadline > now.AddSeconds(MaxRetryAfterSeconds))
+                // Before the moment the wait was set: the device clock went back since, and the wait is over.
+                if (deadline <= now || deadline > now.AddSeconds(MaxRetryAfterSeconds) || now < UnixEpoch.AddSeconds(since))
                 {
                     ClearMarkerKey(store, key);
                     return DateTime.MinValue;
