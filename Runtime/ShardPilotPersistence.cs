@@ -223,6 +223,7 @@ namespace ShardPilot
                     key.StartsWith(ShardPilotClient.CondemnedFactsStorageKey, StringComparison.Ordinal) ||
                     key == ShardPilotConsent.DenialMarkerStorageKey ||
                     key.StartsWith(ShardPilotConsent.OwedDenialWitnessStorageKeyPrefix, StringComparison.Ordinal) ||
+                    key == ShardPilotClient.NonObjectionRecordedKey ||
                     key == ShardPilotSubjectId.StorageKey);
         }
 

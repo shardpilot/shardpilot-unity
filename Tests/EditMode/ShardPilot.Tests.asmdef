@@ -16,7 +16,9 @@
   "overrideReferences": false,
   "precompiledReferences": [],
   "autoReferenced": false,
-  "defineConstraints": [],
+  "defineConstraints": [
+    "SP_HEADLESS_TESTS"
+  ],
   "versionDefines": [],
   "noEngineReferences": false
 }

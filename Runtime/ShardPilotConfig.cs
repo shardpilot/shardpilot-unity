@@ -65,6 +65,7 @@ namespace ShardPilot
         /// </para>
         /// </remarks>
         public static readonly TimeSpan DefaultFlushInterval = TimeSpan.FromSeconds(15);
+        internal static readonly TimeSpan DefaultHttpTimeout = TimeSpan.FromSeconds(15);
 
         /// <summary>
         /// How long the app may stay BACKGROUNDED before the session is
@@ -288,7 +289,11 @@ namespace ShardPilot
         public int BatchSize { get; set; } = DefaultBatchSize;
         public int BufferSize { get; set; } = DefaultBufferSize;
         public TimeSpan FlushInterval { get; set; } = DefaultFlushInterval;
-        public TimeSpan HttpTimeout { get; set; } = TimeSpan.FromSeconds(2);
+        /// <summary>
+        /// The time limit of one request. A phone on a slow mobile network can
+        /// need several seconds for its first one.
+        /// </summary>
+        public TimeSpan HttpTimeout { get; set; } = DefaultHttpTimeout;
 
         /// <summary>
         /// Backgrounded time after which the session is ended automatically —
@@ -673,7 +678,7 @@ namespace ShardPilot
 
             if (clone.HttpTimeout <= TimeSpan.Zero)
             {
-                clone.HttpTimeout = TimeSpan.FromSeconds(2);
+                clone.HttpTimeout = DefaultHttpTimeout;
             }
 
             if (clone.SessionTimeout <= TimeSpan.Zero)

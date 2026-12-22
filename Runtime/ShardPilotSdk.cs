@@ -158,7 +158,7 @@ namespace ShardPilot
             => InitializeWithConsentCore(config, decision, crashReportingEnabled, notice, c => ShardPilotClient.CreateForStartup(c));
 
         /// <summary>Starts with Unknown analytics consent and the host's separate crash choice.
-        /// Ordinary analytics still requires a current RecordNonObjection acknowledgement.</summary>
+        /// Ordinary analytics opens with RecordNonObjection; its events wait for the service's acknowledgement.</summary>
         public static ShardPilotResult InitializeForNonObjection(ShardPilotConfig config, bool crashReportingEnabled)
             => InitializeForNonObjectionCore(config, crashReportingEnabled, c => ShardPilotClient.CreateForStartup(c));
 

@@ -122,7 +122,7 @@ namespace ShardPilot
         private bool PurchaseAdmissionCurrentLocked(long epoch, NonObjectionAdmission? basis) =>
             !IntakeClosed && _consentDenialEpoch == epoch &&
             (basis == null ? _consentState == ShardPilotConsentState.Granted :
-                ReferenceEquals(basis, _nonObjectionAdmission) && NonObjectionAdmittedLocked &&
+                ReferenceEquals(basis, _nonObjectionAdmission) && NonObjectionAdmittedLocked && basis.Acknowledged &&
                 basis.Kind == "anon" && string.Equals(basis.Actor, _config.AnonymousId, StringComparison.Ordinal));
         private List<Action<ShardPilotPurchaseReferenceResult>>? _purchaseReferenceWaiters;
 

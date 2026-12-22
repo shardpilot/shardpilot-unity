@@ -4,17 +4,15 @@ Send analytics events, crash reports, and Remote Config requests from Unity game
 
 ## Installation
 
-Requires Unity `2022.3` or later. After `v0.23.1-alpha` is published, add the package to your project's Packages/manifest.json:
+Requires Unity `2022.3` or later. Add the package to your project's Packages/manifest.json:
 
 ```json
 {
   "dependencies": {
-    "com.shardpilot.unity": "https://github.com/shardpilot/shardpilot-unity.git#v0.23.1-alpha"
+    "com.shardpilot.unity": "https://github.com/shardpilot/shardpilot-unity.git#v0.24.0-alpha"
   }
 }
 ```
-
-Until the `v0.23.1-alpha` tag is published, add this package folder through Unity Package Manager's local-package flow.
 
 ## Send your first event
 

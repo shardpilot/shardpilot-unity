@@ -24,7 +24,7 @@ requests and their uncompressed retries; request-specific headers cannot replace
 - An owner-scoped reclaim epoch fences stale revision-one captures, preventing a retired withdrawal from becoming a fresh destructive operation after its history is removed. Weak capture metadata follows live canonical frames. A staged initial append that never attempts Write releases its capture; an attempted write requires proof of zero bytes. Ordinary replay retains the epoch, while completing prepared reclamation advances it. Fresh post-reclaim admissions remain possible.
 - Experiment cache fences, emissions, progress, mint fallback and lifecycle matching share the journal owner's confirmed namespace, separately from conservative condemnation. Regressions pair independent case-distinct directories with canonical and confirmed-alias controls. Permitted initialized consumers establish the ordinary cache root before binding; closed gates and flag-off consumers create no directory or journal. Assignment clear serializes its availability check, deletion and corrupt-marker cleanup with sibling publication.
 - When both lifecycle identities remain unbound, a matching configured namespace and tenant scope can revoke the enabled predecessor without I/O or directory creation. This pre-binding match grants no cache or projection authority; independent directories and tenants remain independent.
-- The `0.23.1-alpha` release candidate routes full batches through the mobile pause transport even while the local snapshot is in progress. See the [changelog](../CHANGELOG.md).
+- The `0.24.0-alpha` release candidate routes full batches through the mobile pause transport even while the local snapshot is in progress. See the [changelog](../CHANGELOG.md).
 - Before that tag is published, use the local-package flow for this candidate. The public API is unstable before v1.
 - Implemented and tested: app-first event tracking, sessions, bounded async batching over UnityWebRequest, durable offline spools (analytics events AND crash reports) with resend on next launch, bearer auth, consent-first analytics gating, an independent persisted crash-reporting opt-out, sanitized crash capture, and an ETag/If-None-Match remote-config disk cache.
 - `IngestUrl` defaults to `https://ingest.shardpilot.com` and a build that omits it uses that. The IDENTIFIERS and KEYS in the samples below are placeholders: `WorkspaceKey`, `AppKey`, `EnvironmentKey` and `PublishableKey` come from your ShardPilot workspace and resolve to nothing until you supply your own.
@@ -36,26 +36,26 @@ requests and their uncompressed retries; request-specific headers cannot replace
 - Buffers events in a bounded in-memory queue, drained by a single SDK worker on a flush cadence; supports explicit `FlushAsync` and `CloseAsync`.
 - Persists undeliverable grant-admitted events to a durable on-disk spool and re-sends them on the next launch, de-duplicated by the ingest service via the stable `event_id` — see [Offline durability](#offline-durability).
 - Captures sanitized crashes from Unity log exceptions and unhandled CLR exceptions and ships them to a dedicated crash ingest endpoint (`POST {CrashUrl}/api/v1/crashes/ingest`), separate from analytics events, as a crash report JSON body stamped with the component `component` slug; fatal crashes are never sampled away. Every report is persisted to a durable crash spool at capture time and re-sent on the next launch until the crash ingest service acknowledges it — see [Crash capture](#crash-capture).
-- Gates analytics **consent-first**: ordinary analytics requires an explicit `SetConsent(true)` or a current recorded non-objection basis (memory-only); the persisted tri-state decision posts a receipt to `POST {IngestUrl}/v1/consent` through a durable outbox (retried until acknowledged, delivered in decision order **per actor** — dispatch skips receipts parked for an actor this session cannot vouch for, so a newer receipt for the current actor can land before an older parked one; see [Authentication](#authentication-dual-mode)). Crash reporting is an independent legitimate-interest plane — on by default, persisted opt-out via `SetCrashReportingEnabled(false)`.
+- Gates analytics **consent-first**: ordinary analytics requires an explicit `SetConsent(true)` or a current non-objection declaration; the persisted tri-state decision posts a receipt to `POST {IngestUrl}/v1/consent` through a durable outbox (retried until acknowledged, delivered in decision order **per actor** — dispatch skips receipts parked for an actor this session cannot vouch for, so a newer receipt for the current actor can land before an older parked one; see [Authentication](#authentication-dual-mode)). Crash reporting is an independent legitimate-interest plane — on by default, persisted opt-out via `SetCrashReportingEnabled(false)`.
 - Fetches remote config from the remote-config endpoint with an on-disk ETag cache that serves stale snapshots on `304`/transient failure, fails closed on `401`/`403`, and fails permanently (no stale serving) on other unexpected statuses.
 
 ## Installation
 
-After `v0.23.1-alpha` is published, add it as a UPM git dependency in your project's Packages/manifest.json:
+After `v0.24.0-alpha` is published, add it as a UPM git dependency in your project's Packages/manifest.json:
 
 ```json
 {
   "dependencies": {
-    "com.shardpilot.unity": "https://github.com/shardpilot/shardpilot-unity.git#v0.23.1-alpha"
+    "com.shardpilot.unity": "https://github.com/shardpilot/shardpilot-unity.git#v0.24.0-alpha"
   }
 }
 ```
 
-The snippet targets the `v0.23.1-alpha` release tag. Until it is published, add the package folder through Unity Package Manager's local-package flow. Requires Unity `2022.3` or later.
+The snippet targets the `v0.24.0-alpha` release tag. Until it is published, add the package folder through Unity Package Manager's local-package flow. Requires Unity `2022.3` or later.
 
 ## Quick start
 
-This quickstart uses the `0.23.1-alpha` scope API: `WorkspaceKey`,
+This quickstart uses the `0.24.0-alpha` scope API: `WorkspaceKey`,
 `AppKey` and `EnvironmentKey`. The earlier `v0.11.0-alpha` tag uses `*Id`
 settings; current source has no aliases for those retired property names.
 
@@ -329,7 +329,7 @@ Integrating with an AI coding tool (Claude Code or similar)? This repository shi
 | `BatchSize` | `25` | Capped at `MaxBatchSize` = `100`. |
 | `BufferSize` | `1000` | Bounded queue capacity. When full, new events overflow to the offline spool instead of being dropped — see [Offline durability](#offline-durability). |
 | `FlushInterval` | `15s` | How long a partial batch waits after the first admitted event of the session. The first event triggers delivery immediately. Not a heartbeat — an empty batch publishes nothing, so a game that tracks nothing makes no requests at either value. At `1s` a title emitting an event every few seconds never filled a batch, so every event became its own request; `15s` lets batching actually happen. A full `BatchSize` still publishes immediately and `FlushAsync()` on demand; consent-receipt retries and crash re-sends keep their own pacing (the worker caps its wait to those deadlines). A default, not a floor: an explicit value below it is honoured. Retry pacing is INDEPENDENT of this value: retryable publish failures honor the server's `Retry-After` at its own value, and without a hint the worker backs off with full-jitter exponential growth — every failure, the first included, waits at least 1s, with the ceiling doubling from the third consecutive failure up to 60s, reset on success — so an outage is probed with growing, de-synchronized spacing instead of a fixed-cadence retry storm. The full-jitter backoff is published as of `v0.7.0-alpha`; `v0.6.0-alpha` and earlier retried hint-less failures at the fixed flush cadence. |
-| `HttpTimeout` | `2s` | Per-request timeout. |
+| `HttpTimeout` | `15s` | Per-request timeout. A first request over a slow mobile network can take several seconds. |
 | `RequestCompressionEnabled` **(new in `v0.7.1-alpha`)** | `true` | gzip-compress analytics batch bodies (`Content-Encoding: gzip`). A batch body is the same envelope keys repeated per event, so it compresses hard — measured on a 100-event batch: **28.7 KB → 2.1 KB on the wire, 13.5x**. Bodies under 1 KiB go uncompressed: gzip's 18 bytes of framing make a single-event batch bigger rather than smaller, and the CPU is spent either way. **The ingest body cap applies to the UNCOMPRESSED body**, so compression buys throughput and not headroom — `BatchSize` still governs how large a body gets. Scoped to the batch route; the consent write, the remote-config GET and the crash upload are untouched (the first is under the threshold anyway, the last is already-compressed multipart to a different service). Turning this off should rarely be needed — see the fallback below. |
 | `SpoolEnabled` | `true` | Durable offline spool: persist undeliverable events and re-send them on the next launch — see [Offline durability](#offline-durability). No-op on WebGL. |
 | `SpoolMaxEvents` | `2000` | Hard cap on spooled events; oldest evicted first (FIFO). |
@@ -614,7 +614,8 @@ consent Unknown where the host records non-objection. It reconciles like `Initia
 the crash choice is saved before any dispatch, and the facade and crash hooks are published only
 after reconciliation. A saved analytics decision or forced-minor restriction is never discarded:
 startup fails with `startup_consent_decided` or `consent_forced_minor`, so start with that decision
-instead. Ordinary analytics stays closed until a current `RecordNonObjection` acknowledgement.
+instead. Ordinary analytics stays closed until `RecordNonObjection` is called; from then on events are taken
+and wait for the service to record the declaration.
 
 **Preview:** regional consent preparation validates replies while every decision remains strict and unused.
 
@@ -623,8 +624,11 @@ instead. Ordinary analytics stays closed until a current `RecordNonObjection` ac
 `ShardPilotConsentPolicyContext` with `AppUrl`,
 `WorkspaceKey`, `AppKey`, `EnvironmentKey`, `AppVersion`, `Locale` and `Platform`.
 It posts an identifier-free version 3 request to `{AppUrl}/api/cp/v1/consent/policy`.
-The request freezes those values, uses a two-second total deadline and refuses redirects.
-Optional `Deadline` replaces the two seconds with a whole number of seconds from 1 to 10; any other value is `invalid_request`.
+The request freezes those values, uses a fifteen-second total deadline and refuses redirects.
+Optional `Deadline` replaces the fifteen seconds with a whole number of seconds from 1 to 15; any other value is `invalid_request`.
+The time is elapsed time, so a correction of the device clock during the request changes nothing.
+Ask early, for example while the player reads your first screen, and do not hold that screen for the answer.
+If your next screen cannot wait, show your strict choices and call `InvalidateConsentPolicy()`.
 The callback runs once on Unity's main thread. Validation or setup failures can call it inline. If the sender stalls and the preparation is still current, the first frame at or after its deadline delivers the strict `deadline_exceeded` fallback. Elapsed time continues while frames are suspended, so delivery resumes on the first available frame. A late reply cannot replace that decision.
 Use an HTTPS origin; HTTP is accepted only for loopback hosts.
 
@@ -645,7 +649,8 @@ server analytics denied, minimised child rules and explicit grant required.
 Every response in `0.14.0-alpha` takes this strict path; received policies are not adopted.
 
 Replies are byte-bounded and checked for duplicate and unknown fields, required
-values, container shapes, scope and expiry. A valid unsigned reply returns
+values, container shapes, scope and the form of the expiry time. The device clock does not judge a reply that has
+just arrived. A valid unsigned reply returns
 `Reason = "plan_unsigned"`; known resolver refusal reasons remain distinct.
 A requested, fully validated advisory is exposed through nullable `decision.Advisory`
 as detached, immutable reference data, including its matrix version. Its nullable
@@ -686,34 +691,48 @@ provider takes precedence, with no publishable fallback after a failed mint. Onl
 a provider-backed user identifier uses `user_verified`; other records use the anonymous actor.
 The callback receives a `ShardPilotResult` once within `HttpTimeout`, including retry
 classification and applicable `RetryAfter`. It may run off the Unity host thread.
+After `non_objection_timeout` or another retryable answer the SDK goes on by itself, with
+growing pauses, until the service answers, the host declares again or the game ends.
 Receipts retain their exact body, decision time and idempotency key for paced retries.
-Restored or expired work stays parked until a fresh matching host attestation;
+Restored work stays parked until a fresh matching host attestation;
 healing a failed storage write alone never activates it. Capacity protects denial
 receipts and durable grant backing. Without durable storage, shutdown retires basis
 work with a `shutdown_undurable` diagnostic while preserving denial receipts.
-A valid current recording ACK opens future ordinary analytics in the current process,
-with `ConsentState` and stored consent still `Unknown`. Before ACK, events are refused.
+
+Ordinary events are taken from the call on, with `ConsentState` and stored consent still
+`Unknown`. They wait and nothing is sent until the service has recorded the declaration;
+then they leave in order with their own times. Until then `Flush` answers
+`consent_receipt_pending`. Events before the first declaration of a launch are refused.
+A definite refusal by the service (an HTTP `4xx` other than `408` and `429`, or an invalid
+acknowledgement) deletes what waited. Declaring the same again continues the wait. A
+different declaration, another player or scope, or a denial ends it and deletes its events.
+
+Waiting events follow [Offline durability](#offline-durability): they are saved on the
+device and survive the end of the game. The next launch keeps them until your game declares.
+The same declaration for the same player, or a grant by that player, releases them. Any
+other declaration deletes them. A declaration that the service recorded in an earlier
+launch lets the same declaration send at once; its new receipt still goes out.
 With `PurchaseReferenceEnabled`, call `FetchPurchaseReference` after a grant
 or a current recording acknowledgement for the same anonymous installation.
 The service checks eligibility again. Pass a successful reference unchanged
 to the store. On refusal, continue checkout without a reference.
-Ad impression revenue requires an analytics grant or a current acknowledged
-non-objection at intake and delivery. Refusing or replacing the recording
-discards pending revenue associated with it.
+Ad impression revenue requires an analytics grant or a current non-objection
+declaration at intake, and a recorded one at delivery. Refusing the recording or making a
+different declaration discards pending revenue associated with it.
 Experiments, Promotions and remote-config targeting require an explicit grant.
 `Supports("analytics_non_objection")` detects this admission path.
 Current eligibility is rechecked against the captured identity, scope and recording generation.
 The latest host call supersedes any pending recording, whose callback completes
 with `non_objection_superseded`.
 
-Basis-created events remain memory-only after a later explicit grant. A new recording,
-identity or scope change, or denial closes that episode; a later ACK cannot revive it.
-A current episode may drain within the existing close bound. Undelivered memory-only
-work does not survive a restart.
+A close ends a pending recording, saves what waits and answers `consent_receipt_pending`.
+A client that replaces this one in the same process does not take over its declaration.
 
 `InvalidateConsentPolicy()` fences pending replies when the host discards a
-consent screen. Changing request context also fences earlier replies; the latest
-request for the same context supersedes older requests. Preparation never initializes
+consent screen. Changing the scope, app version, locale, platform, store or age hint also
+fences earlier replies. Requests that differ only in what they ask for, `Advisory` or
+`AgeAdsRules`, stand side by side and each callback gets its own answer; one request may
+ask for both. Preparation never initializes
 the SDK, persists a policy, creates an identity or grants consent. Apply the host's
 explicit choice separately through the existing consent API.
 
@@ -723,7 +742,7 @@ retired `*_id` wire roots are absent; actor/kind, decision provenance and
 retry/idempotency behavior are unchanged. This wire change is included in `v0.12.0-alpha`.
 
 - **Anonymous id:** when `AnonymousId` is omitted, `Initialize` loads or creates a stable UUIDv7 at PlayerPrefs key `shardpilot.anonymous_id` (file fallback of the same name under `Application.persistentDataPath` when PlayerPrefs throws). It is stamped on every event as `anonymous_id`, exposed via `ShardPilotClient.AnonymousId`, and carried in `X-ShardPilot-Anonymous-Id` for remote config only with granted analytics consent. Supplying `AnonymousId` skips load-and-create and leaves any persisted value untouched. Assignment rejects ASCII control characters (including CR/LF/NUL/HTAB and DEL) and leading/trailing spaces with `ShardPilotConfigException`, before replacing the previous value; identities are never trimmed into another identity. When `AnonymousId` is omitted, a stored value that fails these checks or the existing 512-byte limit is replaced with a fresh UUIDv7 and rewritten when the store is writable. Explicit unsafe settings still throw; valid stored identities are reused literally.
-- **Consent (`SetConsent(bool analyticsGranted)`, or `SetConsent(ShardPilotConsentDecision)` for the age-gate-forced `DeniedForcedMinor` band) — CONSENT-FIRST:** tri-state, persisted at PlayerPrefs key `shardpilot.consent.analytics` (same file fallback). An explicit **`Granted`**, or the current recorded non-objection basis described above, opens ordinary analytics. `Unknown` without that current basis (never decided, or an unreadable persisted decision) refuses every event at enqueue exactly like `Denied` — the event is dropped (`Track` returns `false`), nothing is queued or spooled, and **zero analytics bytes leave the device**: no event batches while undecided without that basis. Ordinary consent receipts require explicit decisions; non-objection recording is the separate host-declared path above. From `v0.7.0-alpha` an explicit decision's receipt rides a **durable outbox** — persisted, retried until acknowledged and delivered in decision order — so a receipt survives an app that terminates or stays offline before the consent endpoint answers; it is no longer fire-and-forget. The refusal reason is surfaced as a distinct code via `ShardPilotStats.LastError`: `consent_unknown` vs `consent_denied`. `Denied` additionally clears the pending queue and the crash breadcrumb trail, discards an in-flight batch as dropped, and purges pre-denial queued reports. New crash reports can still be sent when crash reporting is enabled, with no anonymous ID, session ID, or breadcrumbs. A grant opens the pipeline for FUTURE events only; events refused before it are gone by design. A consent-state read failure fails closed end to end: it resolves to `Unknown` (no analytics batch traffic) and the offline spool is purged. Consent never rides the event envelope; receipts go to `POST {IngestUrl}/v1/consent` through that same durable outbox.
+- **Consent (`SetConsent(bool analyticsGranted)`, or `SetConsent(ShardPilotConsentDecision)` for the age-gate-forced `DeniedForcedMinor` band) — CONSENT-FIRST:** tri-state, persisted at PlayerPrefs key `shardpilot.consent.analytics` (same file fallback). An explicit **`Granted`**, or the current non-objection declaration described above, opens ordinary analytics. `Unknown` without that declaration (never decided, or an unreadable persisted decision) refuses every event at enqueue exactly like `Denied` — the event is dropped (`Track` returns `false`), nothing is queued or spooled, and **zero analytics bytes leave the device**: no event batches while undecided without a recorded declaration. Ordinary consent receipts require explicit decisions; non-objection recording is the separate host-declared path above. From `v0.7.0-alpha` an explicit decision's receipt rides a **durable outbox** — persisted, retried until acknowledged and delivered in decision order — so a receipt survives an app that terminates or stays offline before the consent endpoint answers; it is no longer fire-and-forget. The refusal reason is surfaced as a distinct code via `ShardPilotStats.LastError`: `consent_unknown` vs `consent_denied`. `Denied` additionally clears the pending queue and the crash breadcrumb trail, discards an in-flight batch as dropped, and purges pre-denial queued reports. New crash reports can still be sent when crash reporting is enabled, with no anonymous ID, session ID, or breadcrumbs. A grant opens the pipeline for FUTURE events only; events refused before it are gone by design. A consent-state read failure fails closed end to end: it resolves to `Unknown` (no analytics batch traffic) and the offline spool is purged. Consent never rides the event envelope; receipts go to `POST {IngestUrl}/v1/consent` through that same durable outbox.
 - **Server consent receipts.** A publishable key can record denials and, when the server permits, grants for the installation's own anonymous ID. In Mode A this is `anonymous_id` even when you configure `UserId`. In Mode B a verified user receipt names the bound user. When checking a missing grant, match the actor and the workspace, app and environment. A server enforcing consent can suppress events with `suppressed_no_consent` until it records the grant. Keep service credentials on your backend. An ordinary grant cannot reverse a forced-minor denial.
 - **Retry after a refusal.** In Mode A, the SDK retains consent receipts after HTTP `401` or `403`. Correct the server configuration to let delivery resume. A denial remains effective locally and uses the normal retry timer. With persistent storage, the SDK retries the current anonymous grant for the same actor and scope after backoff, holding queued events until the grant succeeds. One response also requires a new start before retrying the grant. It is HTTP `403` with `error.code` set to `forbidden` and a single detail with field `categories` and code `consent_grant_requires_verified_credential`. The retry deadline survives a restart. The delay grows from one minute to one hour with jitter. A longer `Retry-After` can extend it to 24 hours. A newer denial takes priority. A successful retry does not start a purchase reference request. Fetch one explicitly when needed. If a previous version already discarded the receipt, a fresh explicit decision is required. The SDK never recreates a missing receipt from local `Granted` alone.
 - The **remote-config fetch** remains available while consent is `Unknown` or either denied flavor, using an identifier-free route with no targeting attributes or identified cache validator. Granted requests may carry the anonymous ID and, when opted in, targeting attributes. The dispatcher rechecks consent before creating the request; see [Remote config](#remote-config). Call from the Unity main thread.
@@ -731,14 +750,21 @@ retry/idempotency behavior are unchanged. This wire change is included in `v0.12
 
 - **Optional notice provenance:** both `ShardPilotSdk` and `ShardPilotClient` accept `SetConsent(bool analyticsGranted, ShardPilotConsentNotice? notice = null)` and `SetConsent(ShardPilotConsentDecision decision, ShardPilotConsentNotice? notice = null)`. Supply `new ShardPilotConsentNotice { NoticeVersion = "dialog-v2", NoticeLocale = "en-US", PolicyVersion = "privacy-v3" }` to record the identifiers shown for that decision. Omission keeps the existing behavior; a supplied empty struct is malformed. Version identifiers accept 1–64 ASCII characters from `A-Z`, `a-z`, `0-9`, `.`, `_`, `+`, `/`, `-`. Locale accepts 2–35 ASCII bytes of BCP 47 syntax, with duplicate variants and extension singletons refused; registry validity belongs to the server. A valid tuple is copied before return and retained unchanged in direct, propagated and late-scope receipts, retries and restart completion. The receipt sends all three top-level `notice_version`, `notice_locale`, `policy_version` fields or none; notice text is never accepted. A malformed grant fails with `Error = "consent_notice_invalid"` before applying or minting a receipt. A malformed ordinary or forced-minor denial still applies, omits the whole tuple and adds `consent_notice_invalid` to `Warnings`. Every simultaneous purge, state-persist, outbox-persist and actor warning remains in that collection. The forced-minor ordinary-denial no-op preserves its original receipt and tuple; notice cannot reverse an age restriction.
 
+- **Crash identity.** For a current crash with a confirmed analytics denial,
+  the SDK omits the player and session IDs and sends
+  `"identity_withheld":"no_analytics_consent"`. An unknown choice or a report
+  from an earlier launch carries no such reason. This field never changes
+  whether a crash may be collected.
+
 - **Crash-reporting opt-out (`SetCrashReportingEnabled(bool)` / `IsCrashReportingEnabled(out string reason)`):** the crash plane's own persisted setting (PlayerPrefs key `shardpilot.crash.enabled`), INDEPENDENT of analytics consent. Crash diagnostics run on a legitimate-interest basis — ON by default with no first-run decision. Disabling stops **collection as well as sending**: captures refuse before any report is prepared or persisted (`LastError = crash_disabled`), breadcrumbs are neither recorded nor retained (disabling clears the ring), and the pending backlog stops re-sending. The setting fails **closed**: an unreadable or malformed (non-boolean) persisted value disables the plane (`settings_read_failed`) instead of silently defaulting to sending; an absent record is the default (enabled), and an unreadable analytics-**consent** record also fails the crash plane closed (it may have carried a denial, whose crash-spool wipe is then applied) — that hold outranks a later `SetCrashReportingEnabled(true)` and lifts only on the next explicit `SetConsent` decision. The decision is process-wide immediately: it propagates to every live client (the persisted key is global; consent grants propagate the same way), and a disable synchronizes with any in-flight dispatch handoff before returning. A failed persist returns `false` (`LastError = crash_persist_failed`) while the in-memory decision still applies for the session — and a failed ENABLE is never readable by a later construction, which therefore stays fail-closed. Call from the Unity main thread.
 
 ## Offline durability
 
 The bounded in-memory analytics queue is backed by a durable on-disk spool.
-These rules cover grant-admitted envelopes, including sealed experiment facts.
-Non-objection events remain memory-only, including after a later grant; overflow
-cannot spill them to disk and shutdown cannot make them durable.
+These rules cover grant-admitted envelopes, including sealed experiment facts, and the
+events of a player who did not object. A record of the latter carries two short digests,
+of the player and of the declaration; the event itself is unchanged. While the choice is
+undecided, a full queue refuses new events instead of spilling them to disk.
 Raw experiment applications are memory-only until sealing and admission; a
 pause/quit snapshot does not journal them (see [Experiments](#experiments-dark-by-default)).
 
@@ -933,7 +959,7 @@ In current source, a positive `Retry-After` on `429` or `5xx` also opens an in-m
 ## Experiments (dark by default)
 
 **Explicit application availability:** this flow was introduced in `0.11.0-alpha`;
-the examples below use the `0.23.1-alpha` scope API. Install its tag after
+the examples below use the `0.24.0-alpha` scope API. Install its tag after
 publication, or use UPM's local-package flow for the candidate. Before enabling it
 against a deployment, the owner must verify the assignment and application
 routes, publishable-key permission, and sealed-fact ingest support.

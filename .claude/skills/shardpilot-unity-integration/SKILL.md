@@ -20,9 +20,10 @@ integration path with the contract rules stated up front.
 
 - **Consent-first analytics**: app-first events (`Track`, `SessionStart`)
   batched to `POST {IngestUrl}/v1/events:batch` over UnityWebRequest, gated
-  behind an explicit player consent grant or a current recorded non-objection basis.
-  The latter admits only ordinary, memory-only analytics.
-- **Durable offline spool**: grant-admitted envelopes persist to disk and re-send
+  behind an explicit player consent grant or a current non-objection declaration.
+  The latter admits only ordinary analytics, and its events wait until the service
+  has recorded the declaration.
+- **Durable offline spool**: admitted envelopes persist to disk and re-send
   within the spool/retry limits, de-duplicated by stable `event_id` (UUIDv7 for
   ordinary gameplay; CP's `cpx1_` for sealed experiment facts).
 - **Sanitized crash reporting**: managed crashes in-process (Unity-logged exceptions and
@@ -46,23 +47,23 @@ native code) is not captured. The public API is unstable before v1. See
 
 ## Install
 
-After `v0.23.1-alpha` is published, add the package as a UPM git dependency in the project's
+After `v0.24.0-alpha` is published, add the package as a UPM git dependency in the project's
 Packages/manifest.json:
 
 ```json
 {
   "dependencies": {
-    "com.shardpilot.unity": "https://github.com/shardpilot/shardpilot-unity.git#v0.23.1-alpha"
+    "com.shardpilot.unity": "https://github.com/shardpilot/shardpilot-unity.git#v0.24.0-alpha"
   }
 }
 ```
 
 - Package name: `com.shardpilot.unity`. Requires Unity `2022.3` or later.
 - The `#v…` URL fragment pins the release tag; the owner creates release tags.
-  The candidate version is `0.23.1-alpha`; use a local package until its tag is published.
+  The candidate version is `0.24.0-alpha`; use a local package until its tag is published.
   CI matches this pin to `package.json`, not to the contents or existence of
   a tag. **`v0.11.0-alpha` includes the explicit application/sealed-fact
-  flow.** Unmarked API references below describe `0.23.1-alpha`.
+  flow.** Unmarked API references below describe `0.24.0-alpha`.
   Consent-policy preparation is **preview**: every reply returns the local
   strict fallback with `PlanUsed = false`; received policies are not adopted.
 - For local development, add the package folder through Unity Package
@@ -77,8 +78,10 @@ remains `Unknown`; it does not turn an advisory estimate into permission.
 1. Before initialization, call `ShardPilotSdk.PrepareConsentPolicy(context, callback)`
    on Unity's main thread. Supply `ShardPilotConsentPolicyContext` with `AppUrl`,
    `WorkspaceKey`, `AppKey`, `EnvironmentKey`, `AppVersion`, `Locale`, `Platform`
-   and `Advisory = true`. The callback runs once on the main thread; validation may settle inline, and a stalled sender settles on the first frame at or after the deadline. The identifier-free request has a two-second deadline; optional
-   `Deadline` sets 1 to 10 whole seconds instead.
+   and `Advisory = true`. The callback runs once on the main thread; validation may settle inline, and a stalled sender settles on the first frame at or after the deadline. The identifier-free request has a fifteen-second deadline; optional
+   `Deadline` sets 1 to 15 whole seconds instead. Ask while the player reads the first
+   screen, do not hold that screen for the answer, and ask for `Advisory` and `AgeAdsRules`
+   in one request if you need both.
    Every decision remains `STRICT_OPT_IN`, `PlanUsed = false`; valid unsigned
    replies report `plan_unsigned`. Preparation grants no consent or admission.
 2. A fully validated `decision.Advisory` is an optional, immutable reference,
@@ -93,19 +96,19 @@ remains `Unknown`; it does not turn an advisory estimate into permission.
    decision time and idempotency fields belong to the SDK. A token provider takes
    precedence; failed minting never falls back to a publishable key.
 4. Inspect the callback's `ShardPilotResult`; it settles once within `HttpTimeout`
-   and may run off the Unity host thread. Handle `Retryable` and `RetryAfter`.
-   Only a current validated recording ACK opens future ordinary analytics;
-   earlier refused events stay gone. Consent remains `Unknown`. Capability
+   and may run off the Unity host thread. Events are taken from the call on and
+   leave, in order and with their own times, once the service has recorded the
+   declaration; after a retryable result the SDK goes on by itself. Events before the
+   call are refused. Consent remains `Unknown`. Capability
    `analytics_non_objection` detects this path; `consent_policy_advisory` detects
    only the preparation/advisory surface.
-5. Exact receipts may retry durably, but restart/expired recovery waits for a
-   fresh matching host attestation. Basis-created events never reach the event
-   spool, even after a later grant. A new recording, identity/scope change or
-   denial retires the episode; another ACK cannot revive its queued/session work.
-   Close retains its existing deadline and cannot make these events durable.
+5. Waiting events are saved on the device. The next launch keeps them until you
+   declare: the same declaration for the same player, or that player's grant, sends
+   them. A refusal by the service, a different declaration, another player or scope,
+   or a denial deletes them. Declare at every launch.
 
 With `PurchaseReferenceEnabled`, fetch a purchase reference only after
-a grant or a current recording acknowledgement for this anonymous installation.
+a grant or a recorded declaration for this anonymous installation.
 Continue checkout without a reference if the service refuses it.
 
 Ad impression revenue follows the same admission rule as ordinary analytics.
@@ -175,7 +178,7 @@ your normal secret-delivery path and keep placeholders in the repo.
 
 ## Initialize
 
-The following examples use the `0.23.1-alpha` scope API:
+The following examples use the `0.24.0-alpha` scope API:
 `WorkspaceKey`, `AppKey`, `EnvironmentKey`. Use a local package until its
 tag is published. The earlier `v0.11.0-alpha` tag uses
 `*Id` settings; the new source does not retain them as aliases.
@@ -241,7 +244,7 @@ Useful defaults (all overridable on `ShardPilotConfig`): `BatchSize` 25 (max
 100), `BufferSize` 1000, `FlushInterval` 15s (how long a PARTIAL batch waits
 before publishing — not a heartbeat, an empty batch publishes nothing; a full
 `BatchSize` publishes immediately and `Flush` on demand, and retry, consent and
-crash pacing all run on their own clocks), `HttpTimeout` 2s, `SpoolEnabled`
+crash pacing all run on their own clocks), `HttpTimeout` 15s, `SpoolEnabled`
 true (`SpoolMaxEvents` 2000 / `SpoolMaxBytes` 1 MiB), `CrashSpoolEnabled`
 true (`CrashSpoolMaxReports` 50 / `CrashSpoolMaxBytes` 512 KiB),
 `RequestCompressionEnabled` true (new in `v0.7.1-alpha`). For local
@@ -718,9 +721,8 @@ unchanged.
 
 What "offline-safe" means here — set expectations, don't fight them:
 
-- These rules cover grant-admitted analytics envelopes. Non-objection events
-  remain memory-only; a later grant never promotes them to durable records.
-  A raw experiment application
+- These rules cover analytics envelopes admitted by a grant or by a non-objection
+  declaration. A raw experiment application
   is memory-only until sealing and admission; a quit snapshot does not journal
   or dispatch it. See [Experiments](#experiments-explicit-application).
 - A batch that fails **transiently** (connection error, timeout, 429, 5xx)
@@ -845,7 +847,7 @@ integration code:
   band forcing decision; see the consent section for how it gates.
 - **WebGL**: no spools (in-memory only), and the worker runs as a
   frame-ticked coroutine.
-- **Release pin**: this guide targets `v0.23.1-alpha`, including request compression. Use a local package until that tag is published.
+- **Release pin**: this guide targets `v0.24.0-alpha`, including request compression. Use a local package until that tag is published.
 
 ## Mobile pause delivery
 

@@ -306,7 +306,7 @@ namespace ShardPilot
         }
 
         public static string SerializeCrashIngest(ShardPilotConfig config, ShardPilotCrashEvent crash,
-            bool includeAnalyticsContext)
+            bool includeAnalyticsContext, bool identityWithheld = false)
         {
             var writer = new JsonWriter();
             writer.BeginObject();
@@ -458,6 +458,10 @@ namespace ShardPilot
                 writer.EndArray();
             }
 
+            if (!includeAnalyticsContext && identityWithheld && !crash.UseEraAttribution)
+            {
+                writer.Property("identity_withheld", "no_analytics_consent");
+            }
             WriteCrashIdentity(writer, config, crash, includeAnalyticsContext);
 
             // Additive fields, all omitted when empty so every

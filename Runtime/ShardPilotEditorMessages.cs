@@ -15,6 +15,15 @@ namespace ShardPilot
         private static bool _seenChoice;
         private static bool _seenConnected;
         private static bool _seenRefused;
+        // The engine answers this on its main thread only, and batches settle
+        // on the worker, so a client reads it once when it is created.
+        private static volatile bool _development;
+
+        internal static void ReadBuildKind()
+        {
+            try { _development = UnityEngine.Debug.isDebugBuild; }
+            catch { /* A client created off the main thread prints no notices. */ }
+        }
 
         private static readonly HashSet<string> AllowedReasons = new HashSet<string>(StringComparer.Ordinal)
         {
@@ -31,7 +40,7 @@ namespace ShardPilot
 
         internal static void NotifyChoice()
         {
-            if (!UnityEngine.Debug.isDebugBuild) return;
+            if (!_development) return;
             lock (Gate)
             {
                 if (_seenChoice) return;
@@ -45,7 +54,7 @@ namespace ShardPilot
 
         internal static void NotifyConnected(ShardPilotConfig config)
         {
-            if (!UnityEngine.Debug.isDebugBuild || config == null) return;
+            if (!_development || config == null) return;
             lock (Gate)
             {
                 if (_seenConnected) return;
@@ -59,7 +68,7 @@ namespace ShardPilot
 
         internal static void NotifyRefused(ShardPilotConfig config, int status, string reason)
         {
-            if (!UnityEngine.Debug.isDebugBuild || config == null) return;
+            if (!_development || config == null) return;
             if (status < 100 || status > 599) return;
             lock (Gate)
             {

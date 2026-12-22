@@ -1254,7 +1254,7 @@ namespace ShardPilot
                         retained = true;
                         if (entry.Clock != null && entry.Clock.IntakeMs == clock.IntakeMs &&
                             entry.Clock.AmbiguousMs == clock.AmbiguousMs) continue;
-                        var replacement = new SpoolEntry(entry.Id, entry.Json, entry.Bytes, clock);
+                        var replacement = new SpoolEntry(entry.Id, entry.Json, entry.Bytes, clock, entry.Basis);
                         previous.Add(replacement, entry);
                         _totalRecordBytes += replacement.RecordBytes - entry.RecordBytes;
                         _entries[i] = replacement;
@@ -1335,7 +1335,7 @@ namespace ShardPilot
                         KeyValuePair<ShardPilotAnalyticsClock, ShardPilotAnalyticsClock> clocks;
                         if (entry.Clock == null || !previous.TryGetValue(entry.Id, out clocks) ||
                             entry.Clock.IntakeMs != clocks.Key.IntakeMs || entry.Clock.AmbiguousMs != clocks.Key.AmbiguousMs) continue;
-                        var replacement = new SpoolEntry(entry.Id, entry.Json, entry.Bytes, clocks.Value);
+                        var replacement = new SpoolEntry(entry.Id, entry.Json, entry.Bytes, clocks.Value, entry.Basis);
                         _totalRecordBytes += replacement.RecordBytes - entry.RecordBytes;
                         _entries[i] = replacement;
                         changed = true;
@@ -1377,7 +1377,8 @@ namespace ShardPilot
                     {
                         Id = _entries[i].Id,
                         SerializedEnvelope = _entries[i].Json,
-                        AnalyticsClock = _entries[i].Clock
+                        AnalyticsClock = _entries[i].Clock,
+                        NonObjectionOrigin = _entries[i].Basis == null ? null : new NonObjectionBasis(_entries[i].Basis)
                     });
                 }
 
@@ -1532,7 +1533,7 @@ namespace ShardPilot
                     for (var i = 0; i < events.Count; i++)
                     {
                         var ev = events[i];
-                        if (ev == null || ev.NonObjectionOrigin != null || string.IsNullOrEmpty(ev.Id) || _ids.Contains(ev.Id) ||
+                        if (ev == null || string.IsNullOrEmpty(ev.Id) || _ids.Contains(ev.Id) ||
                             (stagedIds != null && stagedIds.Contains(ev.Id)))
                         {
                             continue;
@@ -1598,7 +1599,7 @@ namespace ShardPilot
                             stagedIds = new HashSet<string>(StringComparer.Ordinal);
                         }
 
-                        staged.Add(new SpoolEntry(ev.Id, json, bytes, ev.AnalyticsClock));
+                        staged.Add(new SpoolEntry(ev.Id, json, bytes, ev.AnalyticsClock, (ev.NonObjectionOrigin as NonObjectionBasis)?.Mark));
                         stagedIds.Add(ev.Id);
                     }
 
@@ -2364,7 +2365,7 @@ namespace ShardPilot
                     if (outcome == ShardPilotJson.PlatformRepair.Repaired)
                     {
                         loaded[i] = new SpoolEntry(
-                            loaded[i].Id, rewritten, Encoding.UTF8.GetByteCount(rewritten), loaded[i].Clock);
+                            loaded[i].Id, rewritten, Encoding.UTF8.GetByteCount(rewritten), loaded[i].Clock, loaded[i].Basis);
                         repairedCount++;
                     }
                     else if (outcome == ShardPilotJson.PlatformRepair.Unsafe)
@@ -2583,6 +2584,15 @@ namespace ShardPilot
                         clock = new ShardPilotAnalyticsClock(intake, ambiguous);
                     line = line.Substring(secondTab + 1);
                 }
+                // An event of a player who did not object names its declaration before the envelope.
+                string basis = null;
+                if (secondTab >= 0 && line.Length > 0 && line[0] != '{' && line[0] != '"')
+                {
+                    var end = line.IndexOf('\t');
+                    if (end < 0) return null;
+                    basis = line.Substring(0, end);
+                    line = line.Substring(end + 1);
+                }
                 // A quoted record carries formatted signed JSON without raw
                 // delimiters. Decode storage framing, never rewrite the envelope.
                 if (line.Length > 0 && line[0] == '"')
@@ -2606,7 +2616,7 @@ namespace ShardPilot
                     return null;
                 }
 
-                entries.Add(new SpoolEntry(id, line, Encoding.UTF8.GetByteCount(line), clock));
+                entries.Add(new SpoolEntry(id, line, Encoding.UTF8.GetByteCount(line), clock, basis));
             }
 
             return entries;
@@ -3682,7 +3692,7 @@ namespace ShardPilot
             return HashText(workspaceId + "\n" + appId + "\n" + environmentId);
         }
 
-        private static string HashText(string text)
+        internal static string HashText(string text)
         {
             using (var sha = SHA256.Create())
             {
@@ -3716,12 +3726,13 @@ namespace ShardPilot
 
         internal sealed class SpoolEntry
         {
-            public SpoolEntry(string id, string json, int bytes, ShardPilotAnalyticsClock clock = null)
+            public SpoolEntry(string id, string json, int bytes, ShardPilotAnalyticsClock clock = null, string basis = null)
             {
                 Id = id;
                 Json = json;
                 Bytes = bytes;
                 Clock = clock;
+                Basis = basis;
                 var stored = json;
                 if (json.IndexOf(RecordSeparator) >= 0)
                 {
@@ -3731,11 +3742,12 @@ namespace ShardPilot
                 }
                 Record = (clock == null ? "0\t0\t" :
                     clock.IntakeMs.ToString(CultureInfo.InvariantCulture) + "\t" +
-                    clock.AmbiguousMs.ToString(CultureInfo.InvariantCulture) + "\t") + stored;
+                    clock.AmbiguousMs.ToString(CultureInfo.InvariantCulture) + "\t") + (basis == null ? "" : basis + "\t") + stored;
                 RecordBytes = Encoding.UTF8.GetByteCount(Record);
             }
 
             internal ShardPilotAnalyticsClock Clock { get; private set; }
+            internal string Basis { get; private set; }
             internal string Record { get; private set; }
             internal int RecordBytes { get; private set; }
             public string Id { get; private set; }

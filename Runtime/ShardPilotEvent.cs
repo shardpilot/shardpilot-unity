@@ -54,7 +54,7 @@ namespace ShardPilot
         // Process-local close ownership, stamped by the client at admission.
         // Deliberately neither cloned from caller input nor serialized.
         internal object? CloseOwner;
-        // Process-local creation basis; owned copies retain it, wire/storage omit it.
+        // Creation basis; owned copies retain it, storage keeps its mark, the wire omits it.
         internal object? NonObjectionOrigin;
         internal ShardPilotSealedExperimentFact? SealedFact;
 

@@ -128,13 +128,14 @@ namespace ShardPilot
         internal static Func<double> ClockForTesting;
         private static readonly UTF8Encoding Utf8 = new UTF8Encoding(false, true);
         private static readonly object OrderGate = new object();
-        private const double DefaultDeadlineSeconds = 2, MinDeadlineSeconds = 1, MaxDeadlineSeconds = 10;
+        // A cold request over a mobile network can take several seconds.
+        private const double DefaultDeadlineSeconds = 15, MinDeadlineSeconds = 1, MaxDeadlineSeconds = 15;
         private static string _context;
-        private static long _epoch, _dispatch, _latest;
+        private static long _epoch;
 
         internal static void Invalidate()
         {
-            lock (OrderGate) { _epoch++; _latest = 0; }
+            lock (OrderGate) _epoch++;
         }
 
         internal static void Prepare(ShardPilotConsentPolicyContext context, Action<ShardPilotConsentPolicyDecision> callback)
@@ -148,28 +149,26 @@ namespace ShardPilot
                 return host;
             }
             void settle(string reason) => Notify(takeCallback(), reason);
-            string root, body;
+            string root, body, asker;
             try
             {
-                if (!Request(context, out root, out body)) { settle("invalid_request"); return; }
+                if (!Request(context, out root, out body, out asker)) { settle("invalid_request"); return; }
             }
             catch { settle("invalid_request"); return; }
 
             var limit = context.Deadline?.TotalSeconds ?? DefaultDeadlineSeconds;
-            var testClock = ClockForTesting;
-            var clock = testClock ?? (() => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() / 1000.0);
+            // Elapsed time, not the wall clock: a phone often corrects its clock when the network comes up, and that is when this runs.
+            var clock = ClockForTesting ?? MonotonicSeconds;
             var started = ReadClock(clock);
-            // Elapsed real time also advances while the game is paused or the wall clock is corrected.
-            Func<double> elapsedClock = testClock ?? MonotonicSeconds;
-            var deadline = (testClock == null ? elapsedClock() : started) + limit;
-            bool due(double now) => now >= started + limit || ReadClock(elapsedClock) >= deadline;
-            long epoch, dispatch = 0;
+            bool due(double now) => now >= started + limit;
+            long epoch;
             lock (OrderGate)
             {
-                var key = root + "\n" + body;
-                if (_context != key) { _context = key; _epoch++; _latest = 0; }
+                // Requests of one scope, version, language, platform, store and age stand side by side, whatever each asks for, and
+                // every caller gets its own answer. A change of any of these ends the earlier ones.
+                var key = root + "\n" + asker;
+                if (_context != key) { _context = key; _epoch++; }
                 epoch = _epoch;
-                if (!double.IsNaN(started)) _latest = dispatch = ++_dispatch;
             }
             if (double.IsNaN(started)) { settle("clock_unavailable"); return; }
             var request = new ShardPilotHttpRequest
@@ -182,7 +181,7 @@ namespace ShardPilot
             {
                 if (Volatile.Read(ref callback) == null) return false;
                 var now = ReadClock(clock);
-                var reason = PendingReason(now, started, limit, epoch, dispatch, false);
+                var reason = PendingReason(now, started, limit, epoch);
                 if (reason == null && due(now)) reason = "deadline_exceeded";
                 if (reason != null) { settle(reason); return false; }
                 request.Timeout = TimeSpan.FromSeconds(Math.Max(0.001, started + limit - now));
@@ -193,10 +192,10 @@ namespace ShardPilot
                 var host = takeCallback();
                 if (host == null) return;
                 var arrived = ReadClock(clock);
-                var reason = PendingReason(arrived, started, limit, epoch, dispatch, true);
+                var reason = PendingReason(arrived, started, limit, epoch);
                 ShardPilotConsentPolicyAdvisory advisory = null; ShardPilotAgeAdsRules rules = null;
                 if (reason == null) reason = due(arrived) ? "deadline_exceeded" : fallback;
-                if (reason == null) reason = ResponseReason(response, body, arrived, out advisory, out rules);
+                if (reason == null) reason = ResponseReason(response, body, out advisory, out rules);
                 Notify(host, reason, advisory, rules);
             }
 
@@ -239,17 +238,11 @@ namespace ShardPilot
             return now > started + limit ? "deadline_exceeded" : null;
         }
 
-        private static string PendingReason(double now, double started, double limit, long epoch, long dispatch, bool complete)
+        private static string PendingReason(double now, double started, double limit, long epoch)
         {
             var clock = ClockRefusal(now, started, limit);
             if (clock == "clock_unavailable" || clock == "clock_regressed") return clock;
-            lock (OrderGate)
-            {
-                if (epoch != _epoch) return "invalidated";
-                if (dispatch != _latest) return "superseded";
-                if (complete) _latest = 0;
-            }
-            return clock;
+            lock (OrderGate) return epoch != _epoch ? "invalidated" : clock;
         }
 
         private static HashSet<string> Names(string value) => new HashSet<string>(
@@ -264,7 +257,7 @@ namespace ShardPilot
             return needed.All(map.ContainsKey) && map.All(pair => allowed.Contains(pair.Key) && (pair.Value != null || nulls.Contains(pair.Key)));
         }
 
-        private static string ResponseReason(ShardPilotHttpResponse response, string requestBody, double now, out ShardPilotConsentPolicyAdvisory advisory,
+        private static string ResponseReason(ShardPilotHttpResponse response, string requestBody, out ShardPilotConsentPolicyAdvisory advisory,
             out ShardPilotAgeAdsRules rules)
         {
             advisory = null; rules = null;
@@ -276,7 +269,7 @@ namespace ShardPilot
                 var reason = Member(plan, "reason");
                 var refusal = response.StatusCode < 200 || response.StatusCode >= 300 || reason != null;
                 if ((reason != null && !(reason is string)) || !ShardPilotJsonParser.TryParseObject(requestBody, out request) ||
-                    !ValidPlan(plan, request, now, refusal)) return "invalid_response";
+                    !ValidPlan(plan, request, refusal)) return "invalid_response";
                 if (refusal)
                     return OneOf(reason, "invalid_request", "invalid_scope", "store_region_not_accepted", "unsupported_app_version", "policy_unavailable")
                         ? (string)reason : "policy_unavailable";
@@ -297,7 +290,7 @@ namespace ShardPilot
                 (string)advisory["resolved_by"]);
         }
 
-        private static bool ValidPlan(Dictionary<string, object> plan, Dictionary<string, object> request, double now, bool refusal)
+        private static bool ValidPlan(Dictionary<string, object> plan, Dictionary<string, object> request, bool refusal)
         {
             if (!Shape(plan, "regime flags policy_version consent_text_version presented_language scope signals_used band_vocabulary band_vocabulary_version expires_at max_age_seconds signature basis", "reason advisory age_ads_rules", "signature")) return false;
             if (!OneOf(plan["regime"], "STRICT_OPT_IN", "SOFT_OPT_OUT", "UNKNOWN") || plan["signature"] != null) return false;
@@ -326,7 +319,8 @@ namespace ShardPilot
                 if ((bool)signal["available"] ? signal.ContainsKey("reason") :
                     !OneOf(Member(signal, "reason"), "source_not_permitted", "source_unavailable", "not_enabled_in_release")) return false;
             }
-            if (!Bounded(plan["expires_at"] as string, 64) || !Timestamp(plan["expires_at"] as string, out var expiry) || expiry <= now) return false;
+            if (!Bounded(plan["expires_at"] as string, 64) || !Timestamp(plan["expires_at"] as string, out _)) return false;
+            // The plan has just come from the service and is used once, so the device's own clock, which may be wrong, has no say here.
             var age = plan["max_age_seconds"];
             if (!(age is long whole && whole >= 0) && !(age is double number && number >= 0 && !double.IsInfinity(number) && Math.Floor(number) == number)) return false;
             // Rules are taken only on a resolved reply to a request that asked for them, and only whole.
@@ -453,9 +447,10 @@ namespace ShardPilot
             return true;
         }
 
-        private static bool Request(ShardPilotConsentPolicyContext context, out string root, out string body)
+        // asker: the request without its questions.
+        private static bool Request(ShardPilotConsentPolicyContext context, out string root, out string body, out string asker)
         {
-            root = body = null;
+            root = body = asker = null;
             if (context == null || !Bounded(context.AppUrl?.Trim(), 256) ||
                 !Bounded(context.WorkspaceKey, 64) || !Bounded(context.AppKey, 64) ||
                 !Bounded(context.EnvironmentKey, 64) || !Version(context.AppVersion) ||
@@ -476,6 +471,7 @@ namespace ShardPilot
             if (context.Store != null) fields.Add("store", context.Store);
             if (age != null) fields.Add("age_band", new Dictionary<string, object>
                 { { "vocabulary", age.Vocabulary }, { "band", age.Band } });
+            asker = ShardPilotJson.CaptureMap(fields);
             if (context.Advisory) fields.Add("advisory", true);
             if (context.AgeAdsRules) fields.Add("age_ads_rules_schema", 1L);
             body = ShardPilotJson.CaptureMap(fields);

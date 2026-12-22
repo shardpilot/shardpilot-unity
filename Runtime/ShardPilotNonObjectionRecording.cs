@@ -13,33 +13,44 @@ namespace ShardPilot
 
 #nullable enable annotations
         /// <summary>Submits one host declaration. The latest host call supersedes any pending one,
-        /// which completes with non_objection_superseded. A recorded acknowledgement does not grant consent.</summary>
+        /// which completes with non_objection_superseded. Events are taken from this call on and wait, saved on the device,
+        /// until the service has recorded the declaration. A recorded acknowledgement does not grant consent.</summary>
         public void RecordNonObjection(NonObjectionRecord? record, Action<ShardPilotResult> callback)
 #nullable restore annotations
         {
             if (callback == null) throw new ArgumentNullException(nameof(callback));
             var elapsed = Stopwatch.StartNew();
+            var snapshot = ShardPilotNonObjection.Snapshot(record, out var error);
+            var declaration = snapshot == null ? null : ShardPilotJson.CaptureMap(snapshot.ToMap());
             long generation, denialEpoch;
             string user, anonymous, workspace, app, environment, endpoint, publishable;
             TimeSpan budget;
             lock (_gate)
             {
+                _ = NonObjectionAdmittedLocked; // An episode whose player, scope or choice has changed ends here.
                 generation = ++_nonObjectionRecordingGeneration; denialEpoch = _consentDenialEpoch;
-                RetireNonObjectionAdmissionLocked();
+                // The same declaration made again goes on with the same episode: its events wait for this answer.
+                if (declaration != null && _nonObjectionAdmission?.Declaration == declaration) _nonObjectionAdmission.Generation = generation;
+                else RetireNonObjectionAdmissionLocked();
                 _nonObjectionRetryNotBefore = DateTime.MinValue;
                 user = _config.UserId; anonymous = _config.AnonymousId;
                 workspace = _config.WorkspaceKey; app = _config.AppKey; environment = _config.EnvironmentKey;
                 endpoint = _consentEndpoint; publishable = _config.PublishableKey; budget = _config.HttpTimeout;
             }
             var finished = 0; var lastRetryAfter = TimeSpan.Zero;
-            Action<string> cancel = null; CancellationTokenSource ownedTimeout = null;
+            Action<string> cancel = null; var ended = new CancellationTokenSource();
             ShardPilotConsentOutboxEntry retained = null;
             void finish(ShardPilotResult result)
             {
                 if (Interlocked.Exchange(ref finished, 1) != 0) return;
+                try { callback(result); } catch { /* Host callbacks cannot break completion. */ }
+            }
+            // The submission is over. A callback that ran out of time was answered earlier, and the submission went on without it.
+            void leave(ShardPilotResult result)
+            {
                 Interlocked.CompareExchange(ref _nonObjectionCancel, null, cancel);
                 lock (_gate) if (generation == _nonObjectionRecordingGeneration) _nonObjectionRetryNotBefore = DateTime.MinValue;
-                try { callback(result); } catch { /* Host callbacks cannot break completion. */ }
+                finish(result);
             }
             string refusal()
             {
@@ -56,115 +67,183 @@ namespace ShardPilot
                         !string.Equals(app, _config.AppKey, StringComparison.Ordinal) ||
                         !string.Equals(environment, _config.EnvironmentKey, StringComparison.Ordinal)) return "non_objection_superseded";
                 }
-                return elapsed.Elapsed >= budget ? "non_objection_timeout" : null;
+                return null;
             }
             ShardPilotResult refused(string reason) => new ShardPilotResult(false, reason, reason == "non_objection_timeout", reason == "non_objection_timeout" ? lastRetryAfter : TimeSpan.Zero);
-            cancel = code => { finish(refused(code)); try { ownedTimeout?.Cancel(); } catch (ObjectDisposedException) { } };
+            cancel = code => { finish(refused(code)); try { ended.Cancel(); } catch (ObjectDisposedException) { } };
             Action<string> previous = null;
             lock (_gate) if (generation == _nonObjectionRecordingGeneration) { previous = _nonObjectionCancel; _nonObjectionCancel = cancel; }
             previous?.Invoke("non_objection_superseded");
-            var reason = refusal(); if (reason != null) { finish(refused(reason)); return; }
-            var snapshot = ShardPilotNonObjection.Snapshot(record, out var error);
-            if (snapshot == null) { finish(refused(error)); return; }
+            var reason = refusal(); if (reason != null) { leave(refused(reason)); return; }
+            if (snapshot == null) { leave(refused(error)); return; }
             var provider = _tokenManager != null;
-            var verified = provider && ShardPilotConsentOutbox.IsValidIdentifier(user);
-            retained = RetainNonObjection(snapshot, generation, verified ? user : anonymous, verified ? "user_verified" : "anon", anonymous, workspace, app, environment, out error);
-            if (retained == null) { finish(new ShardPilotResult(false, error, error == "consent_outbox_write_failed")); return; }
+            var mark = NonObjectionPlayer(user, anonymous, out var actor, out var kind) + ShardPilotSpool.HashText(declaration);
+            retained = RetainNonObjection(snapshot, generation, actor, kind, anonymous, workspace, app, environment, out error);
+            if (retained == null)
+            {
+                // A storage that failed may heal, and the events wait for it. The events of an ineligible player go.
+                if (error == "non_objection_ineligible") EndNonObjection(generation);
+                leave(new ShardPilotResult(false, error, error == "consent_outbox_write_failed")); return;
+            }
+            var recordedBefore = NonObjectionRecordedBefore(mark);
+            lock (_gate)
+                if (refusal() == null && _nonObjectionAdmission == null)
+                    _nonObjectionAdmission = new NonObjectionAdmission(mark, declaration, generation, denialEpoch,
+                        user, anonymous, workspace, app, environment, actor, kind) { Acknowledged = recordedBefore };
+            WakeWorker();
             var body = retained.NonObjectionBody;
             _ = submit();
 
             async Task submit()
             {
-                var minting = provider;
-                var callerDeadline = CancellationToken.None; var retryAttempt = 0;
-                try
-                {
-                    var current = refusal(); if (current != null) { finish(refused(current)); return; }
-                    using (var timeout = new CancellationTokenSource(TimeSpan.FromMilliseconds(Math.Max(1, (budget - elapsed.Elapsed).TotalMilliseconds))))
+                var minting = provider; var retryAttempt = 0;
+                using (ended)
+                using (var answer = new CancellationTokenSource(TimeSpan.FromMilliseconds(Math.Max(1, (budget - elapsed.Elapsed).TotalMilliseconds))))
+                using (answer.Token.Register(() => finish(refused(refusal() ?? "non_objection_timeout"))))
+                    try
                     {
-                        callerDeadline = timeout.Token; ownedTimeout = timeout;
-                        while (Volatile.Read(ref finished) == 0)
+                        while (true)
                         {
+                            var current = refusal(); if (current != null) { leave(refused(current)); return; }
+                            // The WebGL player has no timer threads, so the callback's time is also looked at here.
+                            if (elapsed.Elapsed >= budget) finish(refused("non_objection_timeout"));
                             bool deferred; lock (_gate) deferred = DateTime.UtcNow < _nonObjectionRetryNotBefore;
-                            if (deferred) await WaitNonObjectionRetry(generation, timeout.Token).ConfigureAwait(false);
-                            var completion = new TaskCompletionSource<ShardPilotHttpResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
-                            using (timeout.Token.Register(() => completion.TrySetCanceled()))
+                            if (deferred) await WaitNonObjectionRetry(generation, ended.Token).ConfigureAwait(false);
+                            ShardPilotHttpResponse response = null;
+                            using (var attempt = CancellationTokenSource.CreateLinkedTokenSource(ended.Token))
                             {
-                                minting = provider;
-                                var bearer = provider ? await _tokenManager.GetTokenAsync(timeout.Token).ConfigureAwait(false) : publishable;
-                                minting = false;
-                                current = refusal(); if (current != null) { finish(refused(current)); return; }
-                                var request = new ShardPilotHttpRequest
-                                {
-                                    Method = "POST", Url = endpoint, Bearer = bearer, ContentType = "application/json", Body = body,
-                                    Timeout = budget - elapsed.Elapsed, RefuseRedirects = true
-                                };
-                                request.BeforeSend = () =>
-                                {
-                                    if (Volatile.Read(ref finished) != 0) return false;
-                                    var blocked = refusal();
-                                    if (blocked != null) { finish(refused(blocked)); return false; }
-                                    lock (_gate) if (DateTime.UtcNow < _nonObjectionRetryNotBefore) return false;
-                                    request.Timeout = TimeSpan.FromMilliseconds(Math.Max(1, (budget - elapsed.Elapsed).TotalMilliseconds));
-                                    return true;
-                                };
-                                try { (_httpSender ?? new ShardPilotUnityHttpRequestSender()).Send(request, response => completion.TrySetResult(response)); }
-                                catch { completion.TrySetResult(new ShardPilotHttpResponse { TransportError = true }); }
-                                var response = await completion.Task.ConfigureAwait(false);
-                                current = refusal(); if (current != null) { finish(refused(current)); return; }
-                                var status = response == null || response.TransportError ? 0 : response.StatusCode;
-                                if (status >= 200 && status < 300)
-                                {
-                                    var valid = false;
+                                var age = Stopwatch.StartNew(); attempt.CancelAfter(budget);
+                                var completion = new TaskCompletionSource<ShardPilotHttpResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
+                                using (attempt.Token.Register(() => completion.TrySetCanceled()))
                                     try
                                     {
-                                        System.Collections.Generic.Dictionary<string, object> decoded;
-                                        valid = response.Body != null && new System.Text.UTF8Encoding(false, true).GetByteCount(response.Body) <= 1024 &&
-                                            ShardPilotJsonParser.TryParseUniqueObject(response.Body, out decoded, out _) &&
-                                            ShardPilotNonObjection.Response(decoded, out _) != null;
-                                    }
-                                    catch { /* Invalid acknowledgement encoding is terminal. */ }
-                                    current = refusal();
-                                    if (valid)
-                                    {
-                                        lock (_gate)
+                                        minting = provider;
+                                        var bearer = provider ? await _tokenManager.GetTokenAsync(attempt.Token).ConfigureAwait(false) : publishable;
+                                        minting = false;
+                                        current = refusal(); if (current != null) { leave(refused(current)); return; }
+                                        var request = new ShardPilotHttpRequest
                                         {
-                                            if (refusal() == null)
-                                                _nonObjectionAdmission = new NonObjectionAdmission(generation, denialEpoch,
-                                                    user, anonymous, workspace, app, environment, retained.ActorIdentifier, retained.Kind);
-                                        }
+                                            Method = "POST", Url = endpoint, Bearer = bearer, ContentType = "application/json", Body = body,
+                                            Timeout = budget - age.Elapsed, RefuseRedirects = true
+                                        };
+                                        request.BeforeSend = () =>
+                                        {
+                                            if (completion.Task.IsCompleted) return false;
+                                            var blocked = refusal();
+                                            if (blocked != null) { cancel(blocked); return false; }
+                                            lock (_gate) if (DateTime.UtcNow < _nonObjectionRetryNotBefore) return false;
+                                            request.Timeout = TimeSpan.FromMilliseconds(Math.Max(1, (budget - age.Elapsed).TotalMilliseconds));
+                                            return true;
+                                        };
+                                        try { (_httpSender ?? new ShardPilotUnityHttpRequestSender()).Send(request, answered => completion.TrySetResult(answered)); }
+                                        catch { completion.TrySetResult(new ShardPilotHttpResponse { TransportError = true }); }
+                                        response = await completion.Task.ConfigureAwait(false);
                                     }
-                                    if (current == null && !RetireNonObjection(retained, refusal)) current = refusal() ?? "non_objection_superseded";
-                                    finish(current != null ? refused(current) : valid ? ShardPilotResult.Ok : refused("non_objection_response_invalid"));
-                                    return;
-                                }
-                                if (status == 401 && provider) { _tokenManager.Invalidate(); lock (_gate) _consentAuthEpoch++; }
-                                var transient = status == 408 || status == 429 || status >= 500 ||
-                                    ShardPilotUnityWebRequestTransport.IsUntypedRoutingResponse(status, response?.Body);
-                                var retryable = status == 0 || transient || (status == 401 && provider);
-                                var code = status == 401 ? "unauthorized" : (transient ? "transient_" : "http_") + status;
-                                var retryAfter = status == 429 || status >= 500 ? Math.Min(86400, Math.Max(0, response.RetryAfterSeconds)) : 0;
-                                if (!retryable)
+                                    catch (OperationCanceledException) when (!ended.IsCancellationRequested) { /* Out of time: the next attempt follows. */ }
+                                    catch (Exception) when (minting && !ended.IsCancellationRequested)
+                                    {
+                                        if (!attempt.IsCancellationRequested)
+                                            finish(refusal() is string blocked ? refused(blocked) : new ShardPilotResult(false, "token_unavailable", true));
+                                    }
+                            }
+                            current = refusal(); if (current != null) { leave(refused(current)); return; }
+                            var status = response == null || response.TransportError ? 0 : response.StatusCode;
+                            if (status >= 200 && status < 300)
+                            {
+                                var valid = false;
+                                try
                                 {
-                                    var retired = RetireNonObjection(retained, refusal);
-                                    finish(retired ? new ShardPilotResult(false, code, false) : refused(refusal() ?? "non_objection_superseded")); return;
+                                    System.Collections.Generic.Dictionary<string, object> decoded;
+                                    valid = response.Body != null && new System.Text.UTF8Encoding(false, true).GetByteCount(response.Body) <= 1024 &&
+                                        ShardPilotJsonParser.TryParseUniqueObject(response.Body, out decoded, out _) &&
+                                        ShardPilotNonObjection.Response(decoded, out _) != null;
                                 }
-                                lastRetryAfter = TimeSpan.FromSeconds(retryAfter);
+                                catch { /* Invalid acknowledgement encoding is terminal. */ }
                                 lock (_gate)
                                 {
-                                    var wait = lastRetryAfter > TimeSpan.Zero ? lastRetryAfter : PublishBackoffWait(++retryAttempt, _consentBackoffJitter.NextDouble());
-                                    var next = DateTime.UtcNow + wait;
-                                    if (generation == _nonObjectionRecordingGeneration && next > _nonObjectionRetryNotBefore)
-                                        _nonObjectionRetryNotBefore = next;
+                                    current = refusal();
+                                    // Events of an episode with an earlier answer were sent already: a wait of theirs is the server's own.
+                                    if (current == null && valid && _nonObjectionAdmission?.Acknowledged == false)
+                                        _nonObjectionAdmission.Acknowledged = _nonObjectionAcknowledgedNow = true;
                                 }
-                                await WaitNonObjectionRetry(generation, timeout.Token).ConfigureAwait(false);
+                                if (current == null)
+                                {
+                                    if (valid)
+                                    {
+                                        RememberNonObjection(mark);
+                                        // A denial that came meanwhile has cleared this, and it must stay cleared.
+                                        if (denialEpoch != Interlocked.Read(ref _consentDenialEpoch)) RememberNonObjection(string.Empty);
+                                        WakeWorker();
+                                    }
+                                    else EndNonObjection(generation);
+                                    if (!RetireNonObjection(retained, refusal)) current = refusal() ?? "non_objection_superseded";
+                                }
+                                leave(current != null ? refused(current) : valid ? ShardPilotResult.Ok : refused("non_objection_response_invalid"));
+                                return;
+                            }
+                            if (status == 401 && provider) { _tokenManager.Invalidate(); lock (_gate) _consentAuthEpoch++; }
+                            var transient = status == 408 || status == 429 || status >= 500 ||
+                                ShardPilotUnityWebRequestTransport.IsUntypedRoutingResponse(status, response?.Body);
+                            var retryable = status == 0 || transient || (status == 401 && provider);
+                            var code = status == 401 ? "unauthorized" : (transient ? "transient_" : "http_") + status;
+                            var retryAfter = status == 429 || status >= 500 ? Math.Min(86400, Math.Max(0, response.RetryAfterSeconds)) : 0;
+                            if (!retryable)
+                            {
+                                EndNonObjection(generation);
+                                var retired = RetireNonObjection(retained, refusal);
+                                leave(retired ? new ShardPilotResult(false, code, false) : refused(refusal() ?? "non_objection_superseded")); return;
+                            }
+                            lastRetryAfter = TimeSpan.FromSeconds(retryAfter);
+                            lock (_gate)
+                            {
+                                var wait = lastRetryAfter > TimeSpan.Zero ? lastRetryAfter : PublishBackoffWait(++retryAttempt, _consentBackoffJitter.NextDouble());
+                                var next = DateTime.UtcNow + wait;
+                                if (generation == _nonObjectionRecordingGeneration && next > _nonObjectionRetryNotBefore)
+                                    _nonObjectionRetryNotBefore = next;
                             }
                         }
                     }
-                }
-                catch (OperationCanceledException) { finish(refused(refusal() ?? "non_objection_timeout")); }
-                catch { var blocked = refusal() ?? (callerDeadline.IsCancellationRequested ? "non_objection_timeout" : null); finish(blocked != null ? refused(blocked) : new ShardPilotResult(false, minting ? "token_unavailable" : "http_0", true)); }
+                    catch (OperationCanceledException) { leave(refused(refusal() ?? "non_objection_superseded")); }
+                    catch { leave(refusal() is string blocked ? refused(blocked) : new ShardPilotResult(false, "http_0", true)); }
             }
+        }
+
+        // The service refused the declaration, or the player is not eligible: what was taken under it goes.
+        private void EndNonObjection(long generation)
+        {
+            lock (_gate)
+            {
+                if (generation != _nonObjectionRecordingGeneration) return;
+                RetireNonObjectionAdmissionLocked();
+                // The worker may not have taken over yet what an earlier launch left waiting.
+                var parked = _nonObjectionBacklog; _nonObjectionBacklog = null;
+                if (parked != null) { SettleBasisDropsLocked(parked); WakeWorker(); }
+            }
+            RememberNonObjection(string.Empty);
+        }
+
+        // The last declaration the service recorded. The decisions of a player are global, so there is one value for the installation: a
+        // denial clears it for every scope. Written by the worker of a request, so it is kept in the file store.
+        internal const string NonObjectionRecordedKey = "shardpilot.consent.non_objection";
+        private string NonObjectionRecordedValue(string mark) =>
+            ShardPilotConsentOutbox.ScopeHash(_config.WorkspaceKey, _config.AppKey, _config.EnvironmentKey) + "." + mark;
+
+        // The service keeps a recorded declaration, so the next launch that declares the same sends at once. Its own receipt still goes out.
+        private bool NonObjectionRecordedBefore(string mark)
+        {
+            try { return _settingsStore != null && string.Equals(_settingsStore.Get(NonObjectionRecordedKey), NonObjectionRecordedValue(mark), StringComparison.Ordinal); }
+            catch { return false; }
+        }
+
+        // An empty mark forgets: a refusal, a denial, a choice that cannot be read.
+        private void RememberNonObjection(string mark)
+        {
+            if (_settingsStore == null) return;
+            var value = mark.Length == 0 ? string.Empty : NonObjectionRecordedValue(mark);
+            try { if (string.Equals(_settingsStore.Get(NonObjectionRecordedKey), value, StringComparison.Ordinal)) return; }
+            catch { /* An unreadable value is written over. */ }
+            try { _settingsStore.Set(NonObjectionRecordedKey, value); }
+            catch { /* The next launch waits for its own receipt. */ }
         }
     }
 }

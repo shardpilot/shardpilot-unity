@@ -1365,6 +1365,7 @@ namespace ShardPilot
                 (!string.IsNullOrWhiteSpace(config.UserId) && !ShardPilotConsentOutbox.IsValidIdentifier(config.UserId.Trim()));
             ConstructionBoundary("config");
             _config = config.CloneWithDefaults();
+            ShardPilotEditorMessages.ReadBuildKind();
             _stats.DiagnosticRedactor = text => ShardPilotDiagnostics.Redact(_config, text);
             _transport = transport ?? throw new ArgumentNullException("transport");
             _settingsStore = settingsStore;
@@ -2556,6 +2557,9 @@ namespace ShardPilot
             ConstructionBoundary("privacy-markers");
             ProcessWithheldGrantMarkerAtConstruction(identityDropped, consentReadFailed);
 
+            if (ShardPilotConsent.IsDeniedState(_consentState) || consentReadFailed || legacyAnonymousIdRejected)
+                RememberNonObjection(string.Empty);
+
             if (ShardPilotConsent.IsDeniedState(_consentState))
             {
                 if (_spool != null)
@@ -2616,8 +2620,15 @@ namespace ShardPilot
             {
                 if (_consentState != ShardPilotConsentState.Granted)
                 {
+                    // Events of a player who did not object name the declaration they
+                    // were taken under. They go back to the disk after the purge
+                    // below and wait until this launch declares the same again.
+                    List<ShardPilotEvent> nonObjectionBacklog = null;
+                    if (_spool != null && !consentReadFailed && !legacyAnonymousIdRejected)
+                        nonObjectionBacklog = _spool.CreateRestoredEvents().FindAll(ev => ev.NonObjectionOrigin != null);
+
                     // CONSENT-FIRST spool rule: only a construction that
-                    // starts from a PERSISTED GRANT may load the offline
+                    // starts from a PERSISTED GRANT may load the rest of the offline
                     // event spool. Any non-granted start — unknown (absent
                     // record) or an unreadable consent record — PURGES the
                     // spool instead of holding it: a spool without an
@@ -2650,6 +2661,7 @@ namespace ShardPilot
                         consentReadFailed
                             ? "shardpilot consent state could not be read; failing closed: offline spools purged, analytics stays gated until an explicit grant"
                             : "shardpilot spool: no persisted consent grant at construction; purged the offline spools (consent-first)");
+                    if (nonObjectionBacklog != null) KeepNonObjectionBacklog(nonObjectionBacklog);
                 }
                 else if (legacyAnonymousIdRejected)
                 {
@@ -2764,11 +2776,23 @@ namespace ShardPilot
                 // envelopes carry the contract-illegal identifier verbatim).
                 var restored = _spool.CreateRestoredEvents();
                 FilterAnalyticsAge(restored);
+                var player = NonObjectionPlayer(_config.UserId, _config.AnonymousId, out _, out _);
+                var ended = new List<ShardPilotEvent>();
                 for (var i = 0; i < restored.Count; i++)
                 {
-                    _restoredPending.Enqueue(restored[i]);
                     _stats.RecordEnqueued();
+                    if (restored[i].NonObjectionOrigin is NonObjectionBasis basis && !basis.Of(player))
+                    {
+                        // What another player left waiting is not covered by this player's grant.
+                        ended.Add(restored[i]);
+                        continue;
+                    }
+
+                    restored[i].NonObjectionOrigin = null; // The grant covers it.
+                    _restoredPending.Enqueue(restored[i]);
                 }
+
+                lock (_gate) SettleBasisDropsLocked(ended);
             }
 
             // A durable pending purge from a previous run (a sentinel whose
@@ -5893,6 +5917,7 @@ namespace ShardPilot
             long capturedDenialEpoch;
             long capturedCrashEpoch;
             bool includeAnalyticsContext;
+            bool identityWithheld;
             lock (_gate)
             {
                 if (IntakeClosed)
@@ -5929,6 +5954,9 @@ namespace ShardPilot
                 // collection of them.
                 capturedCrashEpoch = _crashDisableEpoch;
                 includeAnalyticsContext = _consentState == ShardPilotConsentState.Granted;
+                // Missing or uncertain evidence cannot explain an absent player.
+                identityWithheld = _consentState == ShardPilotConsentState.Denied &&
+                    !_consentConfiguredActorInvalid && !ConsentEvidenceUnjudgeableLocked();
             }
 
             // FATAL crashes bypass sampling entirely (consistent across the
@@ -6013,7 +6041,7 @@ namespace ShardPilot
             string payload;
             try
             {
-                payload = ShardPilotJson.SerializeCrashIngest(_config, prepared, includeAnalyticsContext);
+                payload = ShardPilotJson.SerializeCrashIngest(_config, prepared, includeAnalyticsContext, identityWithheld);
             }
             catch (Exception ex)
             {
@@ -7383,6 +7411,8 @@ namespace ShardPilot
                 _sessionState = new SessionState(string.Empty, 0, needsFreshStart);
                 _sessionPause = null;
             }
+
+            RememberNonObjection(string.Empty);
         }
 
         /// <summary>
@@ -13712,11 +13742,11 @@ namespace ShardPilot
                 long epochBefore;
                 lock (_gate)
                 {
-                    // Consent-first: nothing is ever persisted to the offline
-                    // spool outside an explicit grant. (Non-granted states
-                    // hold no pending events — the enqueue gate refuses them
-                    // — so this is structural insurance.)
-                    if (_consentState != ShardPilotConsentState.Granted)
+                    // Nothing is persisted to the offline spool outside an
+                    // explicit grant or a current non-objection declaration.
+                    // (Other states hold no pending events — the enqueue gate
+                    // refuses them — so this is structural insurance.)
+                    if (!AnalyticsAdmittedLocked)
                     {
                         return PersistOutcome.Nothing;
                     }
@@ -13884,8 +13914,6 @@ namespace ShardPilot
         private PersistOutcome AppendToActiveEventSpoolOutcome(List<ShardPilotEvent> batch, bool provisional,
             out ShardPilotSpool.AppendUndoToken token, bool handoff = false)
         {
-            var memoryOnly = batch != null && batch.Exists(ev => ev.NonObjectionOrigin != null);
-            if (memoryOnly) batch = batch.FindAll(ev => ev.NonObjectionOrigin == null);
             ShardPilotSpool.AppendUndoToken staged = null;
             var result = WithActiveEventSpool(owner =>
             {
@@ -13927,7 +13955,7 @@ namespace ShardPilot
                 return outcome;
             }, PersistOutcome.Failed, PersistOutcome.Failed);
             token = staged;
-            return memoryOnly && result == PersistOutcome.Durable ? PersistOutcome.Failed : result;
+            return result;
         }
 
         private void SpoolAppend(List<ShardPilotEvent> batch)
@@ -16425,7 +16453,8 @@ namespace ShardPilot
                             }
                         }
 
-                        if (_closeRequested && batch.Count == 0 && _queue.Count == 0 && requests == null)
+                        if (_closeRequested && batch.Count == 0 && _queue.Count == 0 && requests == null &&
+                            !_nonObjectionRemovalOwed)
                         {
                             // A close with nothing left to drain stops here.
                             // No closing client stays alive past its close:
@@ -16460,6 +16489,22 @@ namespace ShardPilot
                         // purged events it waited on count as delivered.
                         backoffUntil = DateTime.MinValue;
                         _heldFlushRetryAtUtc = DateTime.MinValue;
+                    }
+
+                    if (_nonObjectionAcknowledgedNow)
+                    {
+                        // Nothing was sent before the declaration was recorded,
+                        // so no server asked for this wait.
+                        _nonObjectionAcknowledgedNow = false;
+                        backoffUntil = DateTime.MinValue;
+                        _heldFlushRetryAtUtc = DateTime.MinValue;
+                        publishImmediately = batch.Count > 0;
+                    }
+                    if (_nonObjectionRemovalOwed)
+                    {
+                        _nonObjectionRemovalOwed = false;
+                        RetryEventSpoolDebts();
+                        if (requests == null) continue; // A close that waited for this may stop now.
                     }
 
                     if (requests != null && !closeArrived && batch.Count > 0 && DeferHoldingFlushes(requests, backoffUntil))
@@ -16665,7 +16710,10 @@ namespace ShardPilot
                             lock (_gate)
                             {
                                 consentOwed = ConsentDurabilityOwedLocked();
-                                if (consentOwed && !Volatile.Read(ref _closeDeadlineReached))
+                                // An episode that ended after the snapshot above still
+                                // has its events on disk: one more pass removes them.
+                                if (_nonObjectionRemovalOwed ||
+                                    (consentOwed && !Volatile.Read(ref _closeDeadlineReached)))
                                 {
                                     HoldCloseRequestsLocked(requests, result);
                                 }
@@ -17541,8 +17589,10 @@ namespace ShardPilot
                 // and be terminally suppressed per-event. An empty pipeline
                 // is never gated, so a retained receipt alone cannot block
                 // shutdown teardown.
-                if (batch.Count > 0 &&
-                    _consentOutbox.OwnScope.HasUndispatchedAnalyticsGrant(_consentInFlightKey))
+                // Events of a player who did not object wait the same way until
+                // the service has recorded the declaration.
+                if (batch.Count > 0 && (NonObjectionReceiptPendingLocked ||
+                    _consentOutbox.OwnScope.HasUndispatchedAnalyticsGrant(_consentInFlightKey)))
                 {
                     throw new ShardPilotConsentReceiptPendingException();
                 }
@@ -18453,6 +18503,7 @@ namespace ShardPilot
             var held = batch.Count;
             DropDeniedBatchLocked(batch, consentEpoch);
             DropStaleBasisLocked(batch);
+            AdoptNonObjectionBacklogLocked();
             EvictCondemnedFactsLocked(batch);
             var discarded = held > 0 && batch.Count == 0;
 
@@ -18724,8 +18775,8 @@ namespace ShardPilot
         private bool CloseReceiptGateHeldLocked()
         {
             var heldCounts = _workerConsentEpoch.Value == _consentDenialEpoch && _workerBatch.Count > 0;
-            return (_queue.Count > 0 || heldCounts) &&
-                   _consentOutbox.OwnScope.HasUndispatchedAnalyticsGrant(_consentInFlightKey);
+            return (_queue.Count > 0 || heldCounts) && (NonObjectionReceiptPendingLocked ||
+                   _consentOutbox.OwnScope.HasUndispatchedAnalyticsGrant(_consentInFlightKey));
         }
 
         /// <summary>
@@ -18815,7 +18866,9 @@ namespace ShardPilot
                     }
                 }
 
-                if (!receiptGated || Volatile.Read(ref _closeDeadlineReached))
+                // The close has ended the recording of a declaration, so its
+                // answer cannot come any more: the events are on disk already.
+                if (!receiptGated || NonObjectionReceiptPendingLocked || Volatile.Read(ref _closeDeadlineReached))
                 {
                     return false;
                 }
