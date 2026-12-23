@@ -16,6 +16,7 @@ namespace ShardPilot
         internal static void Enter()
         {
             Volatile.Write(ref _mainThreadId, Thread.CurrentThread.ManagedThreadId);
+            ShardPilotConsentPolicy.ResetLaunch();
             if (!_exited) return;
             ShardPilotDispatcher.RetireHost(); // A fenced late constructor may have allocated another host.
             ShardPilotSdk.ClearHostRoots(true);

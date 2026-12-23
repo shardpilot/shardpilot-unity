@@ -130,8 +130,36 @@ namespace ShardPilot
         private static readonly object OrderGate = new object();
         // A cold request over a mobile network can take several seconds.
         private const double DefaultDeadlineSeconds = 15, MinDeadlineSeconds = 1, MaxDeadlineSeconds = 15;
+        private enum LaunchMark { Ready, InFlight, Spent }
         private static string _context;
         private static long _epoch;
+        private static long _launchClaim;
+        private static LaunchMark _launch = LaunchMark.Ready;
+
+        internal static void ResetLaunch()
+        {
+            lock (OrderGate) { _launch = LaunchMark.Ready; _launchClaim++; }
+        }
+
+        private static long ClaimLaunch()
+        {
+            lock (OrderGate)
+            {
+                if (_launch != LaunchMark.Ready) return 0;
+                _launch = LaunchMark.InFlight;
+                return ++_launchClaim;
+            }
+        }
+
+        private static void FinishLaunch(long claim, bool restore)
+        {
+            if (claim == 0) return;
+            lock (OrderGate)
+            {
+                if (_launch != LaunchMark.InFlight || _launchClaim != claim) return;
+                _launch = restore ? LaunchMark.Ready : LaunchMark.Spent;
+            }
+        }
 
         internal static void Invalidate()
         {
@@ -149,10 +177,11 @@ namespace ShardPilot
                 return host;
             }
             void settle(string reason) => Notify(takeCallback(), reason);
-            string root, body, asker;
+            string root, body = null, asker;
+            Dictionary<string, object> fields;
             try
             {
-                if (!Request(context, out root, out body, out asker)) { settle("invalid_request"); return; }
+                if (!Request(context, out root, out fields, out asker)) { settle("invalid_request"); return; }
             }
             catch { settle("invalid_request"); return; }
 
@@ -171,10 +200,11 @@ namespace ShardPilot
                 epoch = _epoch;
             }
             if (double.IsNaN(started)) { settle("clock_unavailable"); return; }
+            long launchClaim = 0;
             var request = new ShardPilotHttpRequest
             {
                 Method = "POST", Url = root + "/api/cp/v1/consent/policy",
-                ContentType = "application/json", Body = body,
+                ContentType = "application/json",
                 Timeout = TimeSpan.FromSeconds(limit), RefuseRedirects = true
             };
             request.BeforeSend = () =>
@@ -183,7 +213,7 @@ namespace ShardPilot
                 var now = ReadClock(clock);
                 var reason = PendingReason(now, started, limit, epoch);
                 if (reason == null && due(now)) reason = "deadline_exceeded";
-                if (reason != null) { settle(reason); return false; }
+                if (reason != null) { FinishLaunch(Volatile.Read(ref launchClaim), true); settle(reason); return false; }
                 request.Timeout = TimeSpan.FromSeconds(Math.Max(0.001, started + limit - now));
                 return true;
             };
@@ -192,6 +222,10 @@ namespace ShardPilot
                 var host = takeCallback();
                 if (host == null) return;
                 var arrived = ReadClock(clock);
+                // An answer of any HTTP status or the end of the deadline uses the mark up;
+                // ending before the deadline without a status gives the mark back to the next request.
+                var restore = fallback != "deadline_exceeded" && !due(arrived) && (response == null || response.StatusCode <= 0);
+                FinishLaunch(Volatile.Read(ref launchClaim), restore);
                 var reason = PendingReason(arrived, started, limit, epoch);
                 ShardPilotConsentPolicyAdvisory advisory = null; ShardPilotAgeAdsRules rules = null;
                 if (reason == null) reason = due(arrived) ? "deadline_exceeded" : fallback;
@@ -210,9 +244,15 @@ namespace ShardPilot
                 var sender = SenderFactoryForTesting == null
                     ? new ShardPilotUnityHttpRequestSender(dispatcher) : SenderFactoryForTesting();
                 if (sender == null) { settle("transport_unavailable"); return; }
+                var claim = ClaimLaunch();
+                Volatile.Write(ref launchClaim, claim);
+                if (Volatile.Read(ref callback) == null) { FinishLaunch(claim, true); return; }
+                if (claim != 0) fields["launch"] = "first";
+                body = ShardPilotJson.CaptureMap(fields);
+                request.Body = body;
                 sender.Send(request, response => complete(response));
             }
-            catch { settle("transport_error"); }
+            catch { FinishLaunch(Volatile.Read(ref launchClaim), true); settle("transport_error"); }
         }
 
         private static double MonotonicSeconds() =>
@@ -447,10 +487,10 @@ namespace ShardPilot
             return true;
         }
 
-        // asker: the request without its questions.
-        private static bool Request(ShardPilotConsentPolicyContext context, out string root, out string body, out string asker)
+        // asker: the request without its questions or launch mark.
+        private static bool Request(ShardPilotConsentPolicyContext context, out string root, out Dictionary<string, object> fields, out string asker)
         {
-            root = body = asker = null;
+            root = asker = null; fields = null;
             if (context == null || !Bounded(context.AppUrl?.Trim(), 256) ||
                 !Bounded(context.WorkspaceKey, 64) || !Bounded(context.AppKey, 64) ||
                 !Bounded(context.EnvironmentKey, 64) || !Version(context.AppVersion) ||
@@ -462,7 +502,7 @@ namespace ShardPilot
             var age = context.AgeBand;
             if (age != null && (context.AgeAdsRules || !ValidAgeMember(age.Vocabulary) || !ValidAgeMember(age.Band))) return false;
             root = ShardPilotConfig.NormalizePolicyEndpoint(context.AppUrl);
-            var fields = new Dictionary<string, object>
+            fields = new Dictionary<string, object>
             {
                 { "workspace_key", context.WorkspaceKey }, { "app_key", context.AppKey },
                 { "environment_key", context.EnvironmentKey }, { "app_version", context.AppVersion },
@@ -474,7 +514,6 @@ namespace ShardPilot
             asker = ShardPilotJson.CaptureMap(fields);
             if (context.Advisory) fields.Add("advisory", true);
             if (context.AgeAdsRules) fields.Add("age_ads_rules_schema", 1L);
-            body = ShardPilotJson.CaptureMap(fields);
             return true;
         }
     }
