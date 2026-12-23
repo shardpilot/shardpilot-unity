@@ -7,9 +7,14 @@ namespace ShardPilot
     // stays with the event on disk: a later launch may send the event only when it declares the same again for the same player.
     internal class NonObjectionBasis
     {
+        // Stands between the two digests when nobody had asked the player's age.
+        private const string AgeNotAsked = "~";
         internal readonly string Mark;
         internal NonObjectionBasis(string mark) { Mark = mark; }
         internal bool Of(string player) => Mark.StartsWith(player, StringComparison.Ordinal);
+        internal bool WithoutTheAgeOf(string player) => Of(player + AgeNotAsked);
+        internal static string MarkOf(string player, string declaration, bool ageNotAsked) =>
+            player + (ageNotAsked ? AgeNotAsked : string.Empty) + ShardPilotSpool.HashText(declaration);
     }
 
     public sealed partial class ShardPilotClient
@@ -17,17 +22,22 @@ namespace ShardPilot
         private sealed class NonObjectionAdmission : NonObjectionBasis
         {
             internal readonly long DenialEpoch;
-            internal readonly string Declaration, User, Anonymous;
+            internal readonly string User, Anonymous;
             internal readonly string Workspace, App, Environment;
             internal readonly string Actor, Kind;
-            // Both change under _gate only. The same declaration made again renews the generation. Until the service has recorded
-            // the declaration, events are taken and saved but nothing is sent.
+            // All of these change under _gate only. The same declaration made again renews the generation. Until the service has
+            // recorded the declaration, events are taken and saved but nothing is sent.
+            internal string Declaration;
+            internal bool AgeNotAsked;
             internal long Generation;
             internal bool Acknowledged;
-            internal NonObjectionAdmission(string mark, string declaration, long generation, long denialEpoch, string user, string anonymous,
-                string workspace, string app, string environment, string actor, string kind) : base(mark)
+            // The service has the record of an adult. Purchase references need that one.
+            internal bool AdultAcknowledged;
+            internal NonObjectionAdmission(string mark, string declaration, bool ageNotAsked, long generation, long denialEpoch, string user,
+                string anonymous, string workspace, string app, string environment, string actor, string kind) : base(mark)
             {
                 Declaration = declaration;
+                AgeNotAsked = ageNotAsked;
                 Generation = generation;
                 DenialEpoch = denialEpoch;
                 User = user;
@@ -56,7 +66,7 @@ namespace ShardPilot
             NonObjectionEpisodeCurrentLocked(basis) &&
             !_consentReadFailureCrashHold && !_consentConfiguredActorInvalid && !ConsentPurgeOwed &&
             !_consentOutbox.IsDisowned && !_consentOutbox.LoadFailed && !_consentOutbox.LoadedRecordMalformed &&
-            !(_consentOutbox.HasDurableBackend && _consentOutbox.Dirty) &&
+            !(_consentOutbox.HasDurableBackend && _consentOutbox.Dirty && _nonObjectionSaves == 0) &&
             !_consentOutbox.OwnScope.SnapshotEntries().Exists(entry => !entry.IsNonObjection &&
                 !entry.AnalyticsGranted && entry.ActorIdentifier == basis.Actor && entry.Kind == basis.Kind);
 
@@ -107,6 +117,8 @@ namespace ShardPilot
             FilterAnalyticsAge(events);
             if (events.Count == 0 || _spool.IsDisowned) return;
             _spool.Append(_config, events);
+            // The purge has deleted the only copy. The start waits for this one write: a game that is killed next has lost nothing.
+            _spool.FlushPendingWritesDurably();
             foreach (var ev in events) _stats.RecordEnqueued();
             lock (_gate)
             {
@@ -123,8 +135,8 @@ namespace ShardPilot
             return ShardPilotSpool.HashText(string.Join("\n", kind, actor, anonymous, user));
         }
 
-        // The same declaration takes over what an earlier launch could not send, and so does a grant of the same player. Another
-        // declaration or another player ends it.
+        // The same declaration takes over what an earlier launch could not send. So does a grant of the same player, and that player's
+        // declaration as an adult when nobody had asked the age before. Another declaration or another player ends it.
         private void AdoptNonObjectionBacklogLocked()
         {
             var backlog = _nonObjectionBacklog;
@@ -138,7 +150,8 @@ namespace ShardPilot
             foreach (var ev in backlog)
             {
                 var basis = (NonObjectionBasis)ev.NonObjectionOrigin;
-                if (denied || !(granted ? basis.Of(player) : basis.Mark == _nonObjectionAdmission.Mark))
+                if (denied || !(granted ? basis.Of(player) : basis.Mark == _nonObjectionAdmission.Mark ||
+                    (!_nonObjectionAdmission.AgeNotAsked && basis.WithoutTheAgeOf(player))))
                 {
                     ended.Add(ev);
                     continue;
@@ -153,6 +166,7 @@ namespace ShardPilot
         {
             if (_nonObjectionAdmission == null) return;
             _nonObjectionAdmission = null;
+            ClearGameplayResourcesOnNonObjectionRetireLocked();
             var dropped = new List<ShardPilotEvent>();
             foreach (var pending in new[] { _restoredPending, _queue })
                 for (var remaining = pending.Count; remaining > 0; remaining--)

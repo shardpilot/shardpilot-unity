@@ -62,7 +62,7 @@ namespace ShardPilot
             {
                 if (_instance == null)
                 {
-                    var existing = FindObjectOfType<ShardPilotDispatcher>();
+                    var existing = FindAnyObjectByType<ShardPilotDispatcher>();
                     if (existing != null && !existing._retired)
                     {
                         _instance = existing;
@@ -198,7 +198,7 @@ namespace ShardPilot
         /// re-installing crash hooks after a deferred facade close). Safe to
         /// call from any thread, but only DELIVERS when the dispatcher host
         /// already exists (any Initialize/registration created it): the
-        /// getter must never run FindObjectOfType/AddComponent off the main
+        /// getter must never run FindAnyObjectByType/AddComponent off the main
         /// thread, so with no live instance the action is dropped — callers
         /// must treat delivery as best-effort.
         /// </summary>

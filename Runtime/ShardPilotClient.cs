@@ -699,8 +699,15 @@ namespace ShardPilot
         private void ApplyConsentState(ShardPilotConsentState state)
         {
             if (_consentState == ShardPilotConsentState.DeniedForcedMinor) return;
+            var previous = _consentState;
             _consentState = _consentConfiguredActorInvalid && state == ShardPilotConsentState.Granted
                 ? ShardPilotConsentState.Unknown : state;
+            if (_consentState == ShardPilotConsentState.Denied ||
+                _consentState == ShardPilotConsentState.DeniedForcedMinor ||
+                (previous == ShardPilotConsentState.Granted && _consentState != ShardPilotConsentState.Granted))
+            {
+                ClearAppAndGameplayStateOnConsentLossLocked();
+            }
         }
         private long _consentDenialEpoch;
 
@@ -2629,8 +2636,10 @@ namespace ShardPilot
                     // were taken under. They go back to the disk after the purge
                     // below and wait until this launch declares the same again.
                     List<ShardPilotEvent> nonObjectionBacklog = null;
-                    if (_spool != null && !consentReadFailed && !legacyAnonymousIdRejected)
-                        nonObjectionBacklog = _spool.CreateRestoredEvents().FindAll(ev => ev.NonObjectionOrigin != null);
+                    var saved = _spool?.CreateRestoredEvents();
+                    if (saved != null && !consentReadFailed && !legacyAnonymousIdRejected)
+                        nonObjectionBacklog = saved.FindAll(ev => ev.NonObjectionOrigin != null);
+                    var purged = (saved?.Count ?? 0) - (nonObjectionBacklog?.Count ?? 0);
 
                     // CONSENT-FIRST spool rule: only a construction that
                     // starts from a PERSISTED GRANT may load the rest of the offline
@@ -2662,10 +2671,11 @@ namespace ShardPilot
                     // the persisted-denial branch runs.
                     QuarantineSpoolIfSweepOwed(ShardPilotSpool.WipeAllScopesAtResolvedDirectory(
                         _config, _settingsStore, message => SafeLog("{0}", message)));
-                    SafeLog(
-                        consentReadFailed
-                            ? "shardpilot consent state could not be read; failing closed: offline spools purged, analytics stays gated until an explicit grant"
-                            : "shardpilot spool: no persisted consent grant at construction; purged the offline spools (consent-first)");
+                    if (consentReadFailed)
+                        SafeLog("shardpilot consent state could not be read; failing closed: offline spools purged, analytics stays gated until an explicit grant");
+                    // The first launch of every player has nothing to purge, and nothing to warn about.
+                    else if (purged > 0)
+                        SafeLog("shardpilot spool: no persisted consent grant at construction; purged {0} saved event(s) (consent-first)", purged);
                     if (nonObjectionBacklog != null) KeepNonObjectionBacklog(nonObjectionBacklog);
                 }
                 else if (legacyAnonymousIdRejected)
@@ -3048,6 +3058,8 @@ namespace ShardPilot
         /// </remarks>
         public bool SessionStart(string? sessionId = null, EventProperties? props = null)
         {
+            // What was made in the session that this one replaces leaves in it.
+            if (!string.IsNullOrEmpty(Volatile.Read(ref _sessionState).Id)) FlushGameplay(GameplayFlush.All);
             // Device sessions still roll over when analytics is off. With analytics
             // active, a refused replacement must preserve the current session's caps.
             var promotions = _promotions;
@@ -3252,6 +3264,8 @@ namespace ShardPilot
         /// </summary>
         internal bool SessionEnd(string reason, DateTime endedAtUtc)
         {
+            // Sums belong to the session they were made in: sent after it, they would open a new one.
+            if (!string.IsNullOrEmpty(Volatile.Read(ref _sessionState).Id)) FlushGameplay(GameplayFlush.All);
             SessionEndClaim claim;
             bool closed;
             lock (_gate)
@@ -3276,6 +3290,9 @@ namespace ShardPilot
         {
             try
             {
+                // Sums of the last minute and starts that still wait are in memory only: they go first,
+                // into the session they were made in, and are saved below with the rest.
+                FlushGameplay(GameplayFlush.Last);
                 SessionEndClaim claim;
                 lock (_gate)
                 {
@@ -3585,6 +3602,7 @@ namespace ShardPilot
                 {
                     var flipsBackgroundState = paused == (_backgroundedAtUtc == default(DateTime));
                     if (IntakeClosed || !flipsBackgroundState) return;
+                    UpdateActiveClockOnPauseLocked(paused);
                     if (AnalyticsAdmittedLocked)
                     {
                         RefreshLifecycleTransitionsLocked();
@@ -3623,6 +3641,9 @@ namespace ShardPilot
                     }
                 }
 
+                // After the app is marked as away: a call on its way either comes before this or sees the mark, and saves
+                // itself.
+                if (paused) FlushGameplay(GameplayFlush.All);
                 if (claim != null)
                 {
                     EnqueueSessionEnd(claim);
@@ -3726,20 +3747,24 @@ namespace ShardPilot
 
         // Typed producers supply their own names; the public entry point above
         // owns custom-name admission before any session transition or queue work.
-        private bool EnqueueEvent(ShardPilotEvent ev, string normalizedCustomName = null, Action<string> refusal = null)
+        private bool EnqueueEvent(ShardPilotEvent ev, string normalizedCustomName = null, Action<string> refusal = null,
+            bool preserveNonObjectionOrigin = false, long? expectedConsentEpoch = null,
+            bool retainOnQueueFull = false, bool closingDrain = false)
         {
-            var accepted = EnqueueEvent(ev, normalizedCustomName, out var error);
+            var accepted = EnqueueEvent(ev, normalizedCustomName, out var error, preserveNonObjectionOrigin, expectedConsentEpoch, retainOnQueueFull, closingDrain);
             if (!accepted && error != null) refusal?.Invoke(error);
             return accepted;
         }
 
-        private bool EnqueueEvent(ShardPilotEvent ev, string normalizedCustomName, out string error)
+        private bool EnqueueEvent(ShardPilotEvent ev, string normalizedCustomName, out string error,
+            bool preserveNonObjectionOrigin = false, long? expectedConsentEpoch = null,
+            bool retainOnQueueFull = false, bool closingDrain = false)
         {
             error = null;
             ShardPilotEvent prepared;
             try
             {
-                prepared = PrepareEvent(ev, false, normalizedCustomName);
+                prepared = PrepareEventCore(ev, false, normalizedCustomName, preserveNonObjectionOrigin);
                 prepared.CapturedProps = ShardPilotJson.CaptureMap(prepared.Props);
                 prepared.CapturedContext = ShardPilotJson.CaptureMap(prepared.Context);
             }
@@ -3761,7 +3786,7 @@ namespace ShardPilot
             {
                 lock (_gate)
                 {
-                    if (IntakeClosed) { error = ShardPilotFlushCodes.Shutdown; return false; }
+                    if (IntakeClosed && !closingDrain) { error = ShardPilotFlushCodes.Shutdown; return false; }
                     if (AnalyticsAdmittedLocked)
                     {
                         // Before owed-start/expired-end work: preview metadata without
@@ -3778,9 +3803,9 @@ namespace ShardPilot
                     }
                 }
             }
-            if (currentActivity && !AdmitCurrentSession()) { error = "event_rejected"; return false; }
+            if (currentActivity && !closingDrain && !AdmitCurrentSession()) { error = "event_rejected"; return false; }
             if (prepared.TimestampUtc == default(DateTime)) prepared.TimestampUtc = DateTime.UtcNow;
-            var accepted = EnqueuePrepared(prepared, currentActivity, null, refusal: refusal);
+            var accepted = EnqueuePreparedCore(prepared, currentActivity, null, expectedConsentEpoch: expectedConsentEpoch, closing: closingDrain, refusal: refusal, retainOnQueueFull: retainOnQueueFull);
             if (!accepted) error = sizeError ?? "event_rejected";
             return accepted;
         }
@@ -5080,6 +5105,14 @@ namespace ShardPilot
             SessionState owedSession = null, long? expectedConsentEpoch = null, ShardPilotEvent replacementEnd = null,
             bool closing = false, Action<string> refusal = null, SessionPause pause = null)
         {
+            return EnqueuePreparedCore(prepared, attachCurrentSession, onEnqueued, owedSession, expectedConsentEpoch,
+                replacementEnd, closing, refusal, pause, retainOnQueueFull: false);
+        }
+
+        private bool EnqueuePreparedCore(ShardPilotEvent prepared, bool attachCurrentSession, Func<OverflowContext, long> onEnqueued,
+            SessionState owedSession = null, long? expectedConsentEpoch = null, ShardPilotEvent replacementEnd = null,
+            bool closing = false, Action<string> refusal = null, SessionPause pause = null, bool retainOnQueueFull = false)
+        {
             OverflowContext overflow = null;
             ShardPilotEvent replacedEnd = null;
             lock (_gate)
@@ -5141,12 +5174,20 @@ namespace ShardPilot
                 // while owned facts and internal closing paths still drain.
                 prepared.CloseOwner = _closeCompletion;
 
-                if (_queue.Count >= _config.BufferSize)
+                // What a last flush brings was accepted before and is in memory already. It goes in past the
+                // queue's size, never to storage, and leaves the room of the session's end alone.
+                var lastFlush = closing && retainOnQueueFull;
+                if (!lastFlush && _queue.Count - _lastFlushQueued >= _config.BufferSize)
                 {
                     if (_spool == null || _consentState != ShardPilotConsentState.Granted)
                     {
                         // A basis owns only memory capacity. An absent spool
                         // uses the same full-queue refusal.
+                        if (retainOnQueueFull)
+                        {
+                            refusal?.Invoke("queue_full");
+                            return false;
+                        }
                         _stats.RecordDropped(1);
                         return false;
                     }
@@ -5171,6 +5212,7 @@ namespace ShardPilot
                     // another event has advanced the session meanwhile.
                     overflow = new OverflowContext
                     {
+                        Retained = retainOnQueueFull,
                         Closing = closing,
                         EpochBefore = _consentDenialEpoch,
                         CrashEpochBefore = _crashDisableEpoch,
@@ -5230,6 +5272,11 @@ namespace ShardPilot
                     StampAnalyticsIntake(prepared);
                     prepared.IntakeSequence = ++_intakeSequence;
                     _queue.Enqueue(prepared);
+                    if (lastFlush)
+                    {
+                        _lastFlushQueued++;
+                        _lastFlushThrough = prepared.IntakeSequence;
+                    }
                     if (onEnqueued != null)
                     {
                         onEnqueued(null);
@@ -5406,7 +5453,7 @@ namespace ShardPilot
 
             if (rejectedBeforeWrite)
             {
-                _stats.RecordDropped(1);
+                if (!context.Retained) _stats.RecordDropped(1);
                 SettleRefusedReplacement(context);
                 return false;
             }
@@ -5534,7 +5581,7 @@ namespace ShardPilot
                 }
             }
 
-            _stats.RecordDropped(1);
+            if (!context.Retained) _stats.RecordDropped(1);
             SettleRefusedReplacement(context);
             return false;
         }
@@ -5720,6 +5767,9 @@ namespace ShardPilot
         /// </summary>
         private sealed class OverflowContext
         {
+            /// <summary>The caller keeps what is refused here, or can make the call again: nothing is lost.</summary>
+            public bool Retained;
+
             /// <summary>An end a close owes: a closed client still spools it.</summary>
             public bool Closing;
             public long EpochBefore;
@@ -8141,6 +8191,7 @@ namespace ShardPilot
 
         public Task<ShardPilotResult> FlushAsync(TimeSpan? timeout = null)
         {
+            FlushGameplay(GameplayFlush.Requested);
             return EnqueueFlushRequest(false, timeout, true);
         }
 
@@ -8177,6 +8228,9 @@ namespace ShardPilot
         {
             try
             {
+                // Behind the fence and in memory only, so storage cannot hold the caller; ahead of the session's
+                // end, and in the queue before the deadline persists what is left of it.
+                FlushGameplay(GameplayFlush.Last);
                 ShardPilotResult result;
                 result = await (_experiments != null ? CloseAfterApplicationsAsync(timeout ?? TimeSpan.FromSeconds(10))
                     : EnqueueFlushRequest(true, timeout)).ConfigureAwait(false);
@@ -9254,7 +9308,7 @@ namespace ShardPilot
                 // Recompute the worker's wait now that a receipt may be
                 // parked/queued: the grant-receipt gate and the consent retry deadline
                 // both feed its wait computation (the denial branch already
-                // wakes above).
+                // wakes above). The starts that waited for this answer are its next work.
                 WakeWorker();
             }
 
@@ -13326,7 +13380,10 @@ namespace ShardPilot
         /// </summary>
         private static readonly TimeSpan MaxConsentDeferral = TimeSpan.FromHours(24);
 
-        private static bool IsAnonymousGrantRefusal(string body)
+        private static bool IsAnonymousGrantRefusal(string body) =>
+            ForbiddenFor(body, "categories", "consent_grant_requires_verified_credential");
+
+        private static bool ForbiddenFor(string body, string onlyField, string onlyReason)
         {
             // The diagnostic status parser flattens details. Here a duplicate
             // key or a second reason must not force a wait until restart.
@@ -13335,8 +13392,8 @@ namespace ShardPilot
                 envelope.TryGetValue("code", out var code) && code as string == "forbidden" &&
                 envelope.TryGetValue("details", out var details) && details is List<object> reasons &&
                 reasons.Count == 1 && reasons[0] is Dictionary<string, object> reason &&
-                reason.TryGetValue("field", out var field) && field as string == "categories" &&
-                reason.TryGetValue("code", out var detail) && detail as string == "consent_grant_requires_verified_credential";
+                reason.TryGetValue("field", out var field) && field as string == onlyField &&
+                reason.TryGetValue("code", out var detail) && detail as string == onlyReason;
         }
 
         /// <summary>Caller must hold <c>_gate</c>.</summary>
@@ -13592,6 +13649,11 @@ namespace ShardPilot
         {
             try { RecordBackgroundIfNeeded(); }
             catch (Exception ex) { SafeLog("shardpilot background event skipped: {0}", ex.Message); }
+            PersistAndDrainInBackground();
+        }
+
+        private void PersistAndDrainInBackground()
+        {
             // The queued events may be the only copy after a failed snapshot.
             try { PersistPendingEvents(); }
             catch (Exception) { SafeLog("shardpilot pause snapshot failed"); }
@@ -15351,6 +15413,8 @@ namespace ShardPilot
                     _settingsStore, _config, reGrantNowMs);
                 ShardPilotAnrEraStore.RaiseSuppressionFloorForAllScopesAtResolvedDirectory(
                     _config, _settingsStore, reGrantNowMs, message => SafeLog("{0}", message));
+                // The starts that waited for this answer.
+                WakeWorker();
             }
 
             if (entry != null)
@@ -16274,13 +16338,22 @@ namespace ShardPilot
         private ShardPilotEvent PrepareEvent(ShardPilotEvent ev, bool stampTimestamp = true,
             string normalizedCustomName = null)
         {
+            return PrepareEventCore(ev, stampTimestamp, normalizedCustomName, preserveNonObjectionOrigin: false);
+        }
+
+        private ShardPilotEvent PrepareEventCore(ShardPilotEvent ev, bool stampTimestamp = true,
+            string normalizedCustomName = null, bool preserveNonObjectionOrigin = false)
+        {
             if (ev == null)
             {
                 throw new ArgumentException("event is required");
             }
 
             var copy = ev.Clone();
-            lock (_gate) copy.NonObjectionOrigin = NonObjectionAdmittedLocked ? _nonObjectionAdmission : null;
+            if (!preserveNonObjectionOrigin)
+            {
+                lock (_gate) copy.NonObjectionOrigin = NonObjectionAdmittedLocked ? _nonObjectionAdmission : null;
+            }
             copy.Name = normalizedCustomName ?? ShardPilotConfig.Trim(copy.Name);
             if (string.IsNullOrEmpty(copy.Name))
             {
@@ -16404,6 +16477,8 @@ namespace ShardPilot
                             PruneExperimentFactKeys();
                         }
                     }
+
+                    MaybeFlushExpiredGameplayResourcesOnWorkerTick();
 
                     List<FlushRequest> requests = null;
                     var closeArrived = false;
@@ -16563,8 +16638,8 @@ namespace ShardPilot
                             // Capped so a crash re-send deadline that lands
                             // before the events backoff still re-arms on time
                             // (the re-loop hits the pass check at the top).
-                            _wake.WaitOne(CapWaitToHeldFlush(
-                                CapWaitToCrashResendDeadline(CapWaitToConsentRetryDeadline(remaining))));
+                            _wake.WaitOne(CapWaitToGameplayResourceDeadline(CapWaitToHeldFlush(
+                                CapWaitToCrashResendDeadline(CapWaitToConsentRetryDeadline(remaining)))));
                             continue;
                         }
                         if (_heldFlushes.Count > 0)
@@ -16589,6 +16664,8 @@ namespace ShardPilot
                     {
                         ObserveBenchPublish(closeArrived);
                         _passTerminal = null;
+                        // For a call that was on its way when the close took everything else.
+                        if (closeArrived) FlushGameplay(GameplayFlush.Last);
                         var result = PublishUntilDrained(batch, consentEpoch);
                         if (closeArrived && !result.Success && result.Retryable && batch.Count > 0)
                         {
@@ -16656,6 +16733,19 @@ namespace ShardPilot
                             }
                         }
 
+                        // The drain has made room for what waited for it.
+                        if (!closeArrived && result.Success && MaybeFlushExpiredGameplayResourcesOnWorkerTick())
+                        {
+                            lock (_gate)
+                            {
+                                DrainQueueInto(batch, consentEpoch);
+                            }
+                            if (batch.Count > 0)
+                            {
+                                result = PublishUntilDrained(batch, consentEpoch);
+                            }
+                        }
+
                         // Before completing the flush/close, await any in-flight
                         // crash send (bounded) so a crash captured just before
                         // shutdown is not lost mid-flight, mirroring the batch
@@ -16697,9 +16787,13 @@ namespace ShardPilot
                             // that deadline.
                             RetryOwedConsentWriteIfDirty();
                             RetryOwedDenialWitnessWrites();
-                            if (HoldCloseUntilDeadline(requests, result, batch))
+                            if (HoldCloseUntilDeadline(requests, result, batch, persisted, out var retryNotBefore))
                             {
                                 _wake.WaitOne(CloseHoldRetry);
+                                while (ShardPilotWaitClock.UtcNow < retryNotBefore && !Volatile.Read(ref _closeDeadlineReached))
+                                {
+                                    _wake.WaitOne(CloseHoldRetry);
+                                }
                                 continue;
                             }
                         }
@@ -16733,8 +16827,10 @@ namespace ShardPilot
                                 consentOwed = ConsentDurabilityOwedLocked();
                                 // An episode that ended after the snapshot above still
                                 // has its events on disk: one more pass removes them.
+                                // One more pass also sends a sum that another thread of
+                                // the game has taken out and not handed over yet.
                                 if (_nonObjectionRemovalOwed ||
-                                    (consentOwed && !Volatile.Read(ref _closeDeadlineReached)))
+                                    ((consentOwed || WaitingGameplayLocked().Sums > 0) && !Volatile.Read(ref _closeDeadlineReached)))
                                 {
                                     HoldCloseRequestsLocked(requests, result);
                                 }
@@ -16789,8 +16885,8 @@ namespace ShardPilot
                     {
                         // A held flush publishes the batch with its own
                         // drain, so every outcome reaches it.
-                        _wake.WaitOne(CapWaitToHeldFlush(
-                            CapWaitToCrashResendDeadline(CapWaitToConsentRetryDeadline(_config.FlushInterval))));
+                        _wake.WaitOne(CapWaitToGameplayResourceDeadline(CapWaitToHeldFlush(
+                            CapWaitToCrashResendDeadline(CapWaitToConsentRetryDeadline(_config.FlushInterval)))));
                         continue;
                     }
 
@@ -16820,8 +16916,8 @@ namespace ShardPilot
                         partialBatchDeadline = DateTime.MinValue;
                         // Capped so a pending crash re-send deadline shorter
                         // than the flush interval wakes the worker on time.
-                        _wake.WaitOne(CapWaitToHeldFlush(
-                            CapWaitToCrashResendDeadline(CapWaitToConsentRetryDeadline(_config.FlushInterval))));
+                        _wake.WaitOne(CapWaitToGameplayResourceDeadline(CapWaitToHeldFlush(
+                            CapWaitToCrashResendDeadline(CapWaitToConsentRetryDeadline(_config.FlushInterval)))));
                         continue;
                     }
 
@@ -16843,8 +16939,8 @@ namespace ShardPilot
                     }
                     if (!publishImmediately && untilPartialBatchDeadline > TimeSpan.Zero)
                     {
-                        _wake.WaitOne(CapWaitToHeldFlush(CapWaitToCrashResendDeadline(
-                            CapWaitToConsentRetryDeadline(untilPartialBatchDeadline))));
+                        _wake.WaitOne(CapWaitToGameplayResourceDeadline(CapWaitToHeldFlush(CapWaitToCrashResendDeadline(
+                            CapWaitToConsentRetryDeadline(untilPartialBatchDeadline)))));
                     }
                     if (publishImmediately || ShardPilotWaitClock.UtcNow >= partialBatchDeadline)
                     {
@@ -16940,6 +17036,8 @@ namespace ShardPilot
                         }
                     }
 
+                    MaybeFlushExpiredGameplayResourcesOnWorkerTick();
+
                     List<FlushRequest> requests = null;
                     var closeArrived = false;
                     bool freshFlush;
@@ -17010,6 +17108,8 @@ namespace ShardPilot
                     if (requests != null)
                     {
                         _passTerminal = null;
+                        // For a call that was on its way when the close took everything else.
+                        if (closeArrived) FlushGameplay(GameplayFlush.Last);
                         var result = ShardPilotResult.Ok;
                         yield return PublishUntilDrainedCoroutine(batch, consentEpoch, value => result = value);
                         if (closeArrived && !result.Success && result.Retryable && batch.Count > 0)
@@ -17060,6 +17160,19 @@ namespace ShardPilot
                             }
                         }
 
+                        // The drain has made room for what waited for it.
+                        if (!closeArrived && result.Success && MaybeFlushExpiredGameplayResourcesOnWorkerTick())
+                        {
+                            lock (_gate)
+                            {
+                                DrainQueueInto(batch, consentEpoch);
+                            }
+                            if (batch.Count > 0)
+                            {
+                                yield return PublishUntilDrainedCoroutine(batch, consentEpoch, value => result = value);
+                            }
+                        }
+
                         // Await any in-flight crash send (bounded) before
                         // completing the flush/close, mirroring the threaded
                         // worker. The crash send completion is pumped on this
@@ -17089,9 +17202,10 @@ namespace ShardPilot
                             persisted = PersistPendingEventsCore();
                             RetryOwedConsentWriteIfDirty();
                             RetryOwedDenialWitnessWrites();
-                            if (HoldCloseUntilDeadline(requests, result, batch))
+                            if (HoldCloseUntilDeadline(requests, result, batch, persisted, out var retryNotBefore))
                             {
                                 var holdUntil = ShardPilotWaitClock.UtcNow + CloseHoldRetry;
+                                if (holdUntil < retryNotBefore) holdUntil = retryNotBefore;
                                 while (ShardPilotWaitClock.UtcNow < holdUntil && !Volatile.Read(ref _closeDeadlineReached))
                                 {
                                     yield return null;
@@ -18558,6 +18672,7 @@ namespace ShardPilot
             while (batch.Count < _config.BatchSize && _queue.Count > 0)
             {
                 batch.Add(_queue.Dequeue());
+                _takenFromQueue++;
             }
 
             return discarded;
@@ -18756,10 +18871,15 @@ namespace ShardPilot
                 return terminal;
             }
 
-            if (!result.Success && result.Retryable)
+            bool receiptGated;
+            bool sumsLeft;
+            lock (_gate)
             {
-                bool receiptGated;
-                lock (_gate) receiptGated = CloseReceiptGateHeldLocked();
+                receiptGated = CloseReceiptGateHeldLocked();
+                sumsLeft = WaitingGameplayLocked().Sums > 0;
+            }
+            if (result.Success ? sumsLeft : result.Retryable)
+            {
                 return new ShardPilotResult(false, receiptGated
                     ? ShardPilotFlushCodes.ConsentReceiptPending
                     : ShardPilotFlushCodes.Pending, true);
@@ -18855,9 +18975,17 @@ namespace ShardPilot
         /// deadline answers it. True when held. Owed consent writes are held
         /// by the teardown re-check, which runs atomically with the stop
         /// flag. Worker only.
+        ///
+        /// A close is held too while starts and sums it took over are left
+        /// after a retryable failure and storage did not take them: giving up
+        /// would lose calls that were accepted. They are sent again no sooner
+        /// than <paramref name="retryNotBefore"/>, the pace the failure asks
+        /// for. With storage the close answers, and the next launch sends them.
         /// </summary>
-        private bool HoldCloseUntilDeadline(List<FlushRequest> requests, ShardPilotResult result, List<ShardPilotEvent> batch)
+        private bool HoldCloseUntilDeadline(List<FlushRequest> requests, ShardPilotResult result, List<ShardPilotEvent> batch,
+            PersistOutcome persisted, out DateTime retryNotBefore)
         {
+            retryNotBefore = DateTime.MinValue;
             lock (_gate)
             {
                 var receiptGated = !result.Success &&
@@ -18872,13 +19000,20 @@ namespace ShardPilot
                     }
                 }
 
+                // Events leave in the order of their intake, so the first one left tells
+                // whether the last of those the close took over is still among them.
+                var takenOverLeft = !result.Success && result.Retryable && persisted == PersistOutcome.Failed &&
+                                    (batch.Count > 0 || _queue.Count > 0) &&
+                                    (batch.Count > 0 ? batch[0] : _queue.Peek()).IntakeSequence <= _lastFlushThrough;
+
                 // The close has ended the recording of a declaration, so its
                 // answer cannot come any more: the events are on disk already.
-                if (!receiptGated || NonObjectionReceiptPendingLocked || Volatile.Read(ref _closeDeadlineReached))
+                if (!(receiptGated || takenOverLeft) || NonObjectionReceiptPendingLocked || Volatile.Read(ref _closeDeadlineReached))
                 {
                     return false;
                 }
 
+                if (!receiptGated) retryNotBefore = RetryDeadlineFor(result);
                 HoldCloseRequestsLocked(requests, result);
                 return true;
             }

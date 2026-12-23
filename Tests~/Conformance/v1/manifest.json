@@ -888,7 +888,7 @@
         },
         "file": "bodies/resolver.resolved-strict-200.response",
         "bytes": 1255,
-        "sha256": "32ab657e1e05ed36a00d97b8d051ff88607d4786c7f5383266eed57422582182"
+        "sha256": "5e24b88c1513d007e1d19132fe112705fee4c2fb94d1695bbcbd46baba5ce2d0"
       }
     },
     {
@@ -918,7 +918,7 @@
         },
         "file": "bodies/resolver.advisory-admitted-200.response",
         "bytes": 2165,
-        "sha256": "74c47858182bc41bdd279a1382bd6c63a80e82183b19312fd58e3b64dd28a6ec"
+        "sha256": "8c935e95c5dbab88756796d68049539df471e3acd036c2cce7d2581ace20f82e"
       }
     },
     {
@@ -948,7 +948,7 @@
         },
         "file": "bodies/resolver.locale-mixed-case-200.response",
         "bytes": 1255,
-        "sha256": "32ab657e1e05ed36a00d97b8d051ff88607d4786c7f5383266eed57422582182"
+        "sha256": "5e24b88c1513d007e1d19132fe112705fee4c2fb94d1695bbcbd46baba5ce2d0"
       }
     },
     {
@@ -978,7 +978,7 @@
         },
         "file": "bodies/resolver.refusal-invalid-scope-400.response",
         "bytes": 1266,
-        "sha256": "808be00525b0968e3c05505313fa1438a68a7646faabd468538b8c5ede3cd298"
+        "sha256": "1f40976ffbccb265ce5da8fd546da37a5ea9fceea6f3f095e59f10c9add87202"
       }
     },
     {
@@ -1008,7 +1008,7 @@
         },
         "file": "bodies/resolver.refusal-retired-key-400.response",
         "bytes": 1268,
-        "sha256": "b943429f40ce106f9703dacd67799ee715e7a17217577a0e3b1422257ea9c6c1"
+        "sha256": "7667be4a2dd79c6e33293c8aa1ea7e6d61ad99707b8deb4860e80aa1c341661f"
       }
     },
     {
@@ -1038,7 +1038,7 @@
         },
         "file": "bodies/resolver.refusal-unknown-scope-400.response",
         "bytes": 1266,
-        "sha256": "808be00525b0968e3c05505313fa1438a68a7646faabd468538b8c5ede3cd298"
+        "sha256": "1f40976ffbccb265ce5da8fd546da37a5ea9fceea6f3f095e59f10c9add87202"
       }
     },
     {
@@ -1524,5 +1524,5 @@
       }
     }
   ],
-  "corpus_sha256": "cd3affb4c1732e18f83e069e7ad3ee7de6b21790e79b9e8e7fda92dd24fa483d"
+  "corpus_sha256": "7b8a769f205f43a981afdd6962c857e3991edc986e8a6f93724473e11ae0a065"
 }

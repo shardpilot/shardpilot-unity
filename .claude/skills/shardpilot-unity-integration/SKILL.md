@@ -47,23 +47,23 @@ native code) is not captured. The public API is unstable before v1. See
 
 ## Install
 
-After `v0.25.0-alpha` is published, add the package as a UPM git dependency in the project's
+After `v0.26.0-alpha` is published, add the package as a UPM git dependency in the project's
 Packages/manifest.json:
 
 ```json
 {
   "dependencies": {
-    "com.shardpilot.unity": "https://github.com/shardpilot/shardpilot-unity.git#v0.25.0-alpha"
+    "com.shardpilot.unity": "https://github.com/shardpilot/shardpilot-unity.git#v0.26.0-alpha"
   }
 }
 ```
 
 - Package name: `com.shardpilot.unity`. Requires Unity `2022.3` or later.
 - The `#v…` URL fragment pins the release tag; the owner creates release tags.
-  The candidate version is `0.25.0-alpha`; use a local package until its tag is published.
+  The candidate version is `0.26.0-alpha`; use a local package until its tag is published.
   CI matches this pin to `package.json`, not to the contents or existence of
   a tag. **`v0.11.0-alpha` includes the explicit application/sealed-fact
-  flow.** Unmarked API references below describe `0.25.0-alpha`.
+  flow.** Unmarked API references below describe `0.26.0-alpha`.
   Consent-policy preparation is **preview**: every reply returns the local
   strict fallback with `PlanUsed = false`; received policies are not adopted.
 - For local development, add the package folder through Unity Package
@@ -88,10 +88,11 @@ remains `Unknown`; it does not turn an advisory estimate into permission.
    including matrix provenance, row and jurisdiction. Missing, invalid, refused
    or fenced replies carry none. Estimates never decide eligibility. Discard
    stale screen work with `ShardPilotSdk.InvalidateConsentPolicy()`.
-3. After initialization, only if the host has established adult eligibility,
-   presented the notice and a free, simple objection route, and observed no
-   objection, call `ShardPilotSdk.RecordNonObjection(record, callback)` (or the
-   client equivalent). Use the exact closed dictionary described in
+3. After initialization, only if the host has established adult eligibility (or may
+   leave the age question out, see below), presented the notice and a free, simple
+   objection route, and observed no objection, call
+   `ShardPilotSdk.RecordNonObjection(record, callback)` (or the client equivalent).
+   Use the exact closed dictionary described in
    [Identity & consent](../../../Documentation~/sdk-reference.md#identity--consent); actor, scope,
    decision time and idempotency fields belong to the SDK. A token provider takes
    precedence; failed minting never falls back to a publishable key.
@@ -106,9 +107,20 @@ remains `Unknown`; it does not turn an advisory estimate into permission.
    declare: the same declaration for the same player, or that player's grant, sends
    them. A refusal by the service, a different declaration, another player or scope,
    or a denial deletes them. Declare at every launch.
+6. A game for a general audience of 13 and older may start without the age question
+   where `decision.AgeAdsRules.StartWithoutAgeQuestion` is `true` and
+   `decision.Advisory.Estimate` is `SOFT_OPT_OUT`; in every other case, also without
+   an answer, it asks first. Such a game declares `age_evidence_class = "not_asked"`
+   without `eligible`. The error `age_question_required` means: ask the age now. When
+   the player tells an adult age later, declare `"eligible_adult"`: waiting events,
+   the open session, rounds and tutorials go on. For an age below a minimum call
+   `SetConsent(ShardPilotConsentDecision.DeniedForcedMinor)`. Copy the code from
+   [Start without the age question](../../../Documentation~/sdk-reference.md#start-without-the-age-question);
+   capability `start_without_age_question` detects this path. Never use it in a game
+   for children or with children under 13 in its audience.
 
 With `PurchaseReferenceEnabled`, fetch a purchase reference only after
-a grant or a recorded declaration for this anonymous installation.
+a grant or a recorded declaration of an adult for this anonymous installation.
 Continue checkout without a reference if the service refuses it.
 
 Ad impression revenue follows the same admission rule as ordinary analytics.
@@ -178,7 +190,7 @@ your normal secret-delivery path and keep placeholders in the repo.
 
 ## Initialize
 
-The following examples use the `0.25.0-alpha` scope API:
+The following examples use the `0.26.0-alpha` scope API:
 `WorkspaceKey`, `AppKey`, `EnvironmentKey`. Use a local package until its
 tag is published. The earlier `v0.11.0-alpha` tag uses
 `*Id` settings; the new source does not retain them as aliases.
@@ -398,11 +410,12 @@ if (!consent.Success)
 foreach (var warning in consent.Warnings)
     Debug.LogWarning("ShardPilot: consent applied with warning (" + warning + ").");
 
-ShardPilotSdk.SessionStart();        // emits wire event app.session_started
-bool queued = ShardPilotSdk.Track("app.screen_view",
-    new Dictionary<string, object> { {"screen_name", "main_menu"} });
+ShardPilotSdk.SessionStart();                       // emits wire event app.session_started
+bool seen = ShardPilotSdk.ScreenView("main_menu");  // emits wire event app.screen_view
+bool queued = ShardPilotSdk.Track("offer_shown",
+    new Dictionary<string, object> { {"offer", "starter_pack"} });
 
-await ShardPilotSdk.FlushAsync();    // Task<ShardPilotResult>; default timeout 10s
+await ShardPilotSdk.FlushAsync();                   // Task<ShardPilotResult>; default timeout 10s
 ```
 
 `CloseAsync` is NOT shown here on purpose. A `consent_pending` result is
@@ -452,8 +465,67 @@ survives, the in-memory tail does not.
   null)` return `bool`: `true` = accepted into the pipeline, `false` =
   refused (consent gate, closed client, invalid event, not initialized).
   `Track` is thread-safe.
-- Typed progression verbs, the same `bool` contract, plus an overload with
-  `out string error` on the client that names the refusal:
+- Core app helpers (in `ShardPilot.Runtime`, on `ShardPilotSdk` and
+  `ShardPilotClient`, with `out string error` overloads; custom prop keys may
+  not start with `sp_`):
+  - **Screen:** `ScreenView(name[, props])` → `app.screen_view` v1 with
+    `screen_name` and `previous_screen_name` (omitted on first screen or after
+    consent denial). Never emits `mobile_screen_view`.
+  - **Feature:** `FeatureUsed(key[, props])` → `app.feature_used` v1 with
+    `feature_key`.
+  - **Tutorial / onboarding:** `StartTutorial(id[, options])` returns a
+    stateful `ShardPilotTutorial` handle (`options.Resumed = true` suppresses
+    `tutorial_start`): `Step(name, index[, props])` → `tutorial_step_complete`
+    v1 (studio-supplied `index` as `step_order` and active `duration_ms`),
+    `Complete([props])` → `tutorial_complete` v1, and `Skip([props])` →
+    `tutorial_skip` v1 (`tutorial_id`, last reached `step_id`, `duration_ms`).
+- Optional Gameplay Layer (separate assembly `ShardPilot.Unity.Gameplay`,
+  namespace `ShardPilot.Gameplay`, entry class `ShardPilotGameplay`; all calls
+  are non-throwing and accept custom `props` with typed keys winning). Scripts
+  without an assembly definition reach it at once; a game with its own `.asmdef`
+  adds `ShardPilot.Runtime` and `ShardPilot.Unity.Gameplay` to its references:
+  - **Progression:** `ShardPilotGameplay.StartProgression(kind[, name][, options])`,
+    `CurrentProgression(kind[, name])`, and
+    `RestoreProgression(id, kind[, name][, options])` manage SDK-owned
+    `ShardPilotProgression` handles (never null; `kind` matches `^[a-z_]{1,40}$`
+    with no digits; `Id`/`ParentId` are real non-nil UUIDs; Unity clears open
+    handles on Play mode entry). End only via `Finish(result[, options])` with
+    explicit `result` (`Success`, `Failure`, `Draw`, `Abandoned`, `Ended`); a
+    second finish is refused unless `Reopen()` is called first (`continues`).
+    Consent denial clears open handles while sign-in keeps them. Wire:
+    `progression_start` v1 and `progression_end` v1.
+  - **Resources:** `ShardPilotGameplay.Earn(resource, amount, reason[, options])`
+    and `ShardPilotGameplay.Spend(resource, amount, reason[, options])` →
+    `economy_tx` v3 (`direction`: `source`/`sink`, positive finite `double`
+    `amount` up to `1e308` such as `1.5e33`). Calls without custom props
+    aggregate by `(direction, resource, reason, item, progression)` into one
+    event per minute, at progression finish, and before background (`count`,
+    summed `amount`, last `balance_after`).
+  - **Purchases:** only a server backend reports `purchase` v1 — this client SDK
+    intentionally exposes no purchase call.
+- Begin a tutorial or a progression when it begins, also before the consent
+  answer. If it is still open when the player grants, or when a non-objection
+  declaration is recorded, its start is sent with `late: true` in the session
+  that opens next, so `SetConsent(true)` followed by `SessionStart()` gives one
+  session. When none opens for a minute, the start opens one. What was done or
+  ended before the answer is never sent.
+- Delivery of the tutorial, progression, and resource calls: an accepted call is
+  sent, and a refusal changes nothing. With a full queue `Finish`, `Step`,
+  `Complete`, `Skip`, and a resource call with its own props answer `queue_full`
+  and can be made again; a start waits for room, and up to 64 sums wait (a 65th
+  is refused with `queue_full`). Waiting starts and sums leave before their
+  session ends: on pause, `SessionStart` over an open session, `SessionEnd`,
+  quit, `CloseAsync`, and sign-in (`Initialize` with another `UserId`). They keep
+  the player, the consent, and the session they were made under, so a start that
+  still waits when another player signs in or a new consent decision is made is
+  dropped. A call while the app is in the background (a rewarded ad) is saved at
+  once, in the paused session. A handle withdrawn by a denial stays withdrawn
+  after a later grant, also when a resource call or a new progression names it
+  (`consent_denied`); `ProgressionId` names only an id, which carries no such
+  memory. A call that can never be sent (`invalid_prop_value`, `event_too_large`,
+  `source_not_client`) is refused at the call, before the consent answer too: a
+  start then returns a handle that refuses and names the reason in `LastError`.
+- Existing typed level verbs keep their exact wire bytes:
   `TrackLevelStart(levelId, attempt[, props])` → `level_start`;
   `TrackLevelComplete(levelId, attempt, durationMs[, score][, props])` →
   `level_complete`; `TrackLevelFail(levelId, attempt, durationMs[, failReason][, props])`
@@ -847,7 +919,7 @@ integration code:
   band forcing decision; see the consent section for how it gates.
 - **WebGL**: no spools (in-memory only), and the worker runs as a
   frame-ticked coroutine.
-- **Release pin**: this guide targets `v0.25.0-alpha`, including request compression. Use a local package until that tag is published.
+- **Release pin**: this guide targets `v0.26.0-alpha`, including request compression. Use a local package until that tag is published.
 
 ## Mobile pause delivery
 

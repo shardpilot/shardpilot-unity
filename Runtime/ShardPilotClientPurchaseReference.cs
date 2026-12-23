@@ -122,7 +122,7 @@ namespace ShardPilot
         private bool PurchaseAdmissionCurrentLocked(long epoch, NonObjectionAdmission? basis) =>
             !IntakeClosed && _consentDenialEpoch == epoch &&
             (basis == null ? _consentState == ShardPilotConsentState.Granted :
-                ReferenceEquals(basis, _nonObjectionAdmission) && NonObjectionAdmittedLocked && basis.Acknowledged &&
+                ReferenceEquals(basis, _nonObjectionAdmission) && NonObjectionAdmittedLocked && basis.AdultAcknowledged &&
                 basis.Kind == "anon" && string.Equals(basis.Actor, _config.AnonymousId, StringComparison.Ordinal));
         private List<Action<ShardPilotPurchaseReferenceResult>>? _purchaseReferenceWaiters;
 
@@ -146,7 +146,7 @@ namespace ShardPilot
         /// Requests the purchase reference for this installation. Requires
         /// <see cref="ShardPilotConfig.PurchaseReferenceEnabled"/>, a publishable
         /// key, an anonymous identifier and an analytics grant or a current
-        /// acknowledged non-objection. Otherwise the callback gets
+        /// acknowledged non-objection of an eligible adult. Otherwise the callback gets
         /// <see cref="ShardPilotPurchaseReferenceResult.ConsentRequired"/>. One
         /// request is in flight at a time and a second caller shares its answer;
         /// nothing is retried automatically. The callback runs once on the

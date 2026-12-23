@@ -3,6 +3,7 @@
   "rootNamespace": "ShardPilot.Tests",
   "references": [
     "ShardPilot.Runtime",
+    "ShardPilot.Unity.Gameplay",
     "ShardPilot.Editor"
   ],
   "optionalUnityReferences": [

@@ -1,6 +1,7 @@
 #nullable disable annotations
 using NonObjectionRecord = System.Collections.Generic.IDictionary<string, object>;
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
@@ -14,7 +15,11 @@ namespace ShardPilot
 #nullable enable annotations
         /// <summary>Submits one host declaration. The latest host call supersedes any pending one,
         /// which completes with non_objection_superseded. Events are taken from this call on and wait, saved on the device,
-        /// until the service has recorded the declaration. A recorded acknowledgement does not grant consent.</summary>
+        /// until the service has recorded the declaration. A recorded acknowledgement does not grant consent.
+        /// The declaration names an eligible adult, or says that nobody asked the player's age. The second form is for places whose
+        /// rules allow a start without the question (<see cref="ShardPilotAgeAdsRules.StartWithoutAgeQuestion"/>). The error
+        /// age_question_required then means: ask the age now. Declare an adult who tells the age later in the same way: nothing that
+        /// was taken before is lost.</summary>
         public void RecordNonObjection(NonObjectionRecord? record, Action<ShardPilotResult> callback)
 #nullable restore annotations
         {
@@ -22,6 +27,7 @@ namespace ShardPilot
             var elapsed = Stopwatch.StartNew();
             var snapshot = ShardPilotNonObjection.Snapshot(record, out var error);
             var declaration = snapshot == null ? null : ShardPilotJson.CaptureMap(snapshot.ToMap());
+            var ageNotAsked = snapshot != null && snapshot.AgeNotAsked;
             long generation, denialEpoch;
             string user, anonymous, workspace, app, environment, endpoint, publishable;
             TimeSpan budget;
@@ -29,8 +35,13 @@ namespace ShardPilot
             {
                 _ = NonObjectionAdmittedLocked; // An episode whose player, scope or choice has changed ends here.
                 generation = ++_nonObjectionRecordingGeneration; denialEpoch = _consentDenialEpoch;
-                // The same declaration made again goes on with the same episode: its events wait for this answer.
-                if (declaration != null && _nonObjectionAdmission?.Declaration == declaration) _nonObjectionAdmission.Generation = generation;
+                // The same declaration made again goes on with the same episode: its events wait for this answer. So does that of an
+                // adult whom nobody had asked before: the service keeps both records.
+                var episode = _nonObjectionAdmission;
+                if (declaration != null && episode != null && (episode.Declaration == declaration || (episode.AgeNotAsked && !ageNotAsked)))
+                {
+                    episode.Generation = generation; episode.Declaration = declaration; episode.AgeNotAsked = ageNotAsked;
+                }
                 else RetireNonObjectionAdmissionLocked();
                 _nonObjectionRetryNotBefore = DateTime.MinValue;
                 user = _config.UserId; anonymous = _config.AnonymousId;
@@ -77,21 +88,33 @@ namespace ShardPilot
             var reason = refusal(); if (reason != null) { leave(refused(reason)); return; }
             if (snapshot == null) { leave(refused(error)); return; }
             var provider = _tokenManager != null;
-            var mark = NonObjectionPlayer(user, anonymous, out var actor, out var kind) + ShardPilotSpool.HashText(declaration);
-            retained = RetainNonObjection(snapshot, generation, actor, kind, anonymous, workspace, app, environment, out error);
-            if (retained == null)
+            var player = NonObjectionPlayer(user, anonymous, out var actor, out var kind);
+            Queue<ShardPilotConsentOutboxEntry> receipts = null;
+            // A declaration without the age is one of an installation. The events of a signed-in player are not covered by it.
+            if (ageNotAsked && kind != "anon") error = "non_objection_ineligible";
+            else receipts = RetainNonObjection(snapshot, generation, actor, kind, anonymous, workspace, app, environment, out error);
+            if (receipts == null)
             {
                 // A storage that failed may heal, and the events wait for it. The events of an ineligible player go.
                 if (error == "non_objection_ineligible") EndNonObjection(generation);
                 leave(new ShardPilotResult(false, error, error == "consent_outbox_write_failed")); return;
             }
-            var recordedBefore = NonObjectionRecordedBefore(mark);
-            lock (_gate)
-                if (refusal() == null && _nonObjectionAdmission == null)
-                    _nonObjectionAdmission = new NonObjectionAdmission(mark, declaration, generation, denialEpoch,
-                        user, anonymous, workspace, app, environment, actor, kind) { Acknowledged = recordedBefore };
+            // Takes up the next receipt. The episode of this call begins with its first one, or anew when a receipt before was refused.
+            bool next()
+            {
+                if (receipts.Count == 0) return false;
+                retained = receipts.Dequeue();
+                var mark = NonObjectionBasis.MarkOf(player, declaration, ageNotAsked);
+                var recordedBefore = NonObjectionRecordedBefore(mark);
+                lock (_gate)
+                    if (refusal() == null && _nonObjectionAdmission == null)
+                        _nonObjectionAdmission = new NonObjectionAdmission(mark, declaration, ageNotAsked, generation, denialEpoch,
+                            user, anonymous, workspace, app, environment, actor, kind)
+                            { Acknowledged = recordedBefore, AdultAcknowledged = recordedBefore && !ageNotAsked };
+                return true;
+            }
+            next();
             WakeWorker();
-            var body = retained.NonObjectionBody;
             _ = submit();
 
             async Task submit()
@@ -123,7 +146,7 @@ namespace ShardPilot
                                         current = refusal(); if (current != null) { leave(refused(current)); return; }
                                         var request = new ShardPilotHttpRequest
                                         {
-                                            Method = "POST", Url = endpoint, Bearer = bearer, ContentType = "application/json", Body = body,
+                                            Method = "POST", Url = endpoint, Bearer = bearer, ContentType = "application/json", Body = retained.NonObjectionBody,
                                             Timeout = budget - age.Elapsed, RefuseRedirects = true
                                         };
                                         request.BeforeSend = () =>
@@ -161,11 +184,10 @@ namespace ShardPilot
                                 catch { /* Invalid acknowledgement encoding is terminal. */ }
                                 if (valid)
                                 {
+                                    var withoutTheAge = ShardPilotNonObjectionReceipt.AgeNotAsked(retained.NonObjectionBody);
+                                    var mark = NonObjectionBasis.MarkOf(player, ShardPilotNonObjectionReceipt.HostKey(retained.NonObjectionBody), withoutTheAge);
                                     // Retire and persist the outbox entry before opening the batch gate
-                                    // and waking the worker: RemoveFromMirror marks the outbox dirty until
-                                    // PersistConsentOutbox completes, and a woken worker that enters
-                                    // PrepareAnalyticsRequest during that gap would see an unpersisted
-                                    // outbox and drop the waiting batch.
+                                    // and waking the worker: a save that fails keeps the gate closed.
                                     if (!RetireNonObjection(retained, refusal))
                                     {
                                         current = refusal() ?? "non_objection_superseded";
@@ -179,6 +201,8 @@ namespace ShardPilot
                                             // Events of an episode with an earlier answer were sent already: a wait of theirs is the server's own.
                                             if (current == null && _nonObjectionAdmission?.Acknowledged == false)
                                                 _nonObjectionAdmission.Acknowledged = _nonObjectionAcknowledgedNow = true;
+                                            if (current == null && _nonObjectionAdmission != null && !withoutTheAge)
+                                                _nonObjectionAdmission.AdultAcknowledged = true;
                                         }
                                         if (current == null)
                                         {
@@ -198,6 +222,7 @@ namespace ShardPilot
                                         if (!RetireNonObjection(retained, refusal)) current = refusal() ?? "non_objection_superseded";
                                     }
                                 }
+                                if (current == null && next()) continue;
                                 leave(current != null ? refused(current) : valid ? ShardPilotResult.Ok : refused("non_objection_response_invalid"));
                                 return;
                             }
@@ -205,12 +230,15 @@ namespace ShardPilot
                             var transient = status == 408 || status == 429 || status >= 500 ||
                                 ShardPilotUnityWebRequestTransport.IsUntypedRoutingResponse(status, response?.Body);
                             var retryable = status == 0 || transient || (status == 401 && provider);
-                            var code = status == 401 ? "unauthorized" : (transient ? "transient_" : "http_") + status;
+                            var code = status == 401 ? "unauthorized"
+                                : status == 403 && ForbiddenFor(response.Body, "age_evidence_class", "age_question_required") ? "age_question_required"
+                                : (transient ? "transient_" : "http_") + status;
                             var retryAfter = status == 429 || status >= 500 ? Math.Min(86400, Math.Max(0, response.RetryAfterSeconds)) : 0;
                             if (!retryable)
                             {
                                 EndNonObjection(generation);
                                 var retired = RetireNonObjection(retained, refusal);
+                                if (retired && next()) continue;
                                 leave(retired ? new ShardPilotResult(false, code, false) : refused(refusal() ?? "non_objection_superseded")); return;
                             }
                             lastRetryAfter = TimeSpan.FromSeconds(retryAfter);

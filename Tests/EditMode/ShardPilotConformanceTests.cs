@@ -18,9 +18,9 @@ namespace ShardPilot.Tests
     {
         private const string Root = "https://conformance.example";
         private const string Key = "sp_synthetic";
-        private const string CorpusHash = "cd3affb4c1732e18f83e069e7ad3ee7de6b21790e79b9e8e7fda92dd24fa483d";
-        private const string ManifestHash = "89d8b31640d9caab8fa849577c537bf9cd0106ce7ca339d7e030e97102dabab6";
-        private const string AdvisoryHash = "74c47858182bc41bdd279a1382bd6c63a80e82183b19312fd58e3b64dd28a6ec";
+        private const string CorpusHash = "7b8a769f205f43a981afdd6962c857e3991edc986e8a6f93724473e11ae0a065";
+        private const string ManifestHash = "ea1d2af4f26813b5a821e2473066b58c1f174629a97e627c1f69f65a5c380569";
+        private const string AdvisoryHash = "8c935e95c5dbab88756796d68049539df471e3acd036c2cce7d2581ace20f82e";
         private const string AnonHeader = "X-ShardPilot-Anonymous-Id";
         private const string ReplyWitness = "the captured reply reached the SDK";
         private static readonly UTF8Encoding Utf8 = new UTF8Encoding(false, true);

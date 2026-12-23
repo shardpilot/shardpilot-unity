@@ -24,7 +24,7 @@ requests and their uncompressed retries; request-specific headers cannot replace
 - An owner-scoped reclaim epoch fences stale revision-one captures, preventing a retired withdrawal from becoming a fresh destructive operation after its history is removed. Weak capture metadata follows live canonical frames. A staged initial append that never attempts Write releases its capture; an attempted write requires proof of zero bytes. Ordinary replay retains the epoch, while completing prepared reclamation advances it. Fresh post-reclaim admissions remain possible.
 - Experiment cache fences, emissions, progress, mint fallback and lifecycle matching share the journal owner's confirmed namespace, separately from conservative condemnation. Regressions pair independent case-distinct directories with canonical and confirmed-alias controls. Permitted initialized consumers establish the ordinary cache root before binding; closed gates and flag-off consumers create no directory or journal. Assignment clear serializes its availability check, deletion and corrupt-marker cleanup with sibling publication.
 - When both lifecycle identities remain unbound, a matching configured namespace and tenant scope can revoke the enabled predecessor without I/O or directory creation. This pre-binding match grants no cache or projection authority; independent directories and tenants remain independent.
-- The `0.25.0-alpha` release candidate routes full batches through the mobile pause transport even while the local snapshot is in progress. See the [changelog](../CHANGELOG.md).
+- The `0.26.0-alpha` release candidate routes full batches through the mobile pause transport even while the local snapshot is in progress. See the [changelog](../CHANGELOG.md).
 - Before that tag is published, use the local-package flow for this candidate. The public API is unstable before v1.
 - Implemented and tested: app-first event tracking, sessions, bounded async batching over UnityWebRequest, durable offline spools (analytics events AND crash reports) with resend on next launch, bearer auth, consent-first analytics gating, an independent persisted crash-reporting opt-out, sanitized crash capture, and an ETag/If-None-Match remote-config disk cache.
 - `IngestUrl` defaults to `https://ingest.shardpilot.com` and a build that omits it uses that. The IDENTIFIERS and KEYS in the samples below are placeholders: `WorkspaceKey`, `AppKey`, `EnvironmentKey` and `PublishableKey` come from your ShardPilot workspace and resolve to nothing until you supply your own.
@@ -33,6 +33,7 @@ requests and their uncompressed retries; request-specific headers cannot replace
 ## What it does
 
 - Tracks app-first events (`Track`) and sessions (`SessionStart`) and ships them as batches to `POST {IngestUrl}/v1/events:batch`.
+- Has ready calls for screens, features and tutorials, and in an optional assembly for rounds and resources — see [Screens, tutorials, rounds and resources](#screens-tutorials-rounds-and-resources).
 - Buffers events in a bounded in-memory queue, drained by a single SDK worker on a flush cadence; supports explicit `FlushAsync` and `CloseAsync`.
 - Persists undeliverable grant-admitted events to a durable on-disk spool and re-sends them on the next launch, de-duplicated by the ingest service via the stable `event_id` — see [Offline durability](#offline-durability).
 - Captures sanitized crashes from Unity log exceptions and unhandled CLR exceptions and ships them to a dedicated crash ingest endpoint (`POST {CrashUrl}/api/v1/crashes/ingest`), separate from analytics events, as a crash report JSON body stamped with the component `component` slug; fatal crashes are never sampled away. Every report is persisted to a durable crash spool at capture time and re-sent on the next launch until the crash ingest service acknowledges it — see [Crash capture](#crash-capture).
@@ -41,101 +42,29 @@ requests and their uncompressed retries; request-specific headers cannot replace
 
 ## Installation
 
-After `v0.25.0-alpha` is published, add it as a UPM git dependency in your project's Packages/manifest.json:
+After `v0.26.0-alpha` is published, add it as a UPM git dependency in your project's Packages/manifest.json:
 
 ```json
 {
   "dependencies": {
-    "com.shardpilot.unity": "https://github.com/shardpilot/shardpilot-unity.git#v0.25.0-alpha"
+    "com.shardpilot.unity": "https://github.com/shardpilot/shardpilot-unity.git#v0.26.0-alpha"
   }
 }
 ```
 
-The snippet targets the `v0.25.0-alpha` release tag. Until it is published, add the package folder through Unity Package Manager's local-package flow. Requires Unity `2022.3` or later.
+The snippet targets the `v0.26.0-alpha` release tag. Until it is published, add the package folder through Unity Package Manager's local-package flow. Requires Unity `2022.3` or later.
 
 ## Quick start
 
-This quickstart uses the `0.25.0-alpha` scope API: `WorkspaceKey`,
+This quickstart uses the `0.26.0-alpha` scope API: `WorkspaceKey`,
 `AppKey` and `EnvironmentKey`. The earlier `v0.11.0-alpha` tag uses `*Id`
 settings; current source has no aliases for those retired property names.
 
-Connect `OnAnalyticsConsentChanged(bool granted)` to your consent dialog for both acceptance and withdrawal. The block below is a **verbatim copy** of the `Basic Telemetry` sample (`Samples~/BasicTelemetry/ShardPilotQuickstart.cs`), so importing the UPM sample and copying this snippet give you the same code:
+Start from the `Basic Telemetry` sample (`Samples~/BasicTelemetry/ShardPilotQuickstart.cs`). [README.md](../README.md#send-your-first-event) shows it in full, and a check keeps the two the same. Connect `OnAnalyticsConsentChanged(bool granted)` to your consent dialog for both acceptance and withdrawal. What the sample leaves to you:
 
-```csharp
-using System.Collections.Generic;
-using ShardPilot;
-using UnityEngine;
-using Debug = UnityEngine.Debug;
-
-public sealed class ShardPilotQuickstart : MonoBehaviour
-{
-    private void Awake()
-    {
-        ShardPilotSdk.Initialize(new ShardPilotConfig
-        {
-            PublishableKey = "sp_replace_me",
-            WorkspaceKey = "workspace_example",
-            AppKey = "app_example",
-            EnvironmentKey = "develop",
-            AppVersion = Application.version
-        });
-    }
-
-    private bool analyticsReady;
-
-    // A configured crash key enables crash reporting separately. To opt out,
-    // call ShardPilotSdk.SetCrashReportingEnabled(false). Forced-minor denial
-    // suppresses crash capture. Ordinary denial omits analytics context.
-    //
-    // Call this from the consent UI for both acceptance and withdrawal.
-    // A refusal keeps this sample inactive. Warnings can accompany an
-    // applied decision and report work such as a pending receipt write.
-    public void OnAnalyticsConsentChanged(bool granted)
-    {
-        var consent = ShardPilotSdk.SetConsent(granted);
-        foreach (var warning in consent.Warnings)
-        {
-            Debug.LogWarning("ShardPilot: consent warning (" + warning + ").");
-        }
-
-        if (!consent.Success || !granted)
-        {
-            analyticsReady = false;
-            if (!consent.Success)
-            {
-                Debug.LogWarning("ShardPilot: consent decision refused (" + consent.Error + ").");
-            }
-            return;
-        }
-
-        if (analyticsReady) return;
-        analyticsReady = ShardPilotSdk.SessionStart();
-        if (!analyticsReady) return;
-
-        ShardPilotSdk.Track("app.screen_view", new Dictionary<string, object>
-        {
-            {"screen_name", "main_menu"}
-        });
-    }
-
-    // NO SHUTDOWN CODE, deliberately. The SDK installs its own lifecycle host
-    // and, on the quit and pause callbacks Unity raises, SYNCHRONOUSLY retries
-    // the writes it still owes — pending events where a spool exists, and the
-    // consent receipt. That is one retry, not a guarantee: a backend that is
-    // still refusing writes leaves the receipt in memory and quitting destroys
-    // it, which is why SetConsent's return value is checked above. For the
-    // ordinary case a quickstart owes nothing here.
-    //
-    // Calling CloseAsync from OnApplicationQuit would be worse than nothing:
-    // that callback returns void, so the first await hands control back to
-    // Unity and the continuation may never run.
-    //
-    // Holding the quit open for the final NETWORK flush is a real thing to
-    // want, and it is genuinely harder than it looks — see "Shutdown" in the
-    // README for the contract and the four cases such a barrier has to get
-    // right before it is an improvement on this.
-}
-```
+- A refused decision (`Success` is false) keeps the sample inactive. `Warnings` can accompany an applied decision and name work that is not finished, such as a pending receipt write.
+- A configured crash key enables crash reporting separately. To opt out, call `ShardPilotSdk.SetCrashReportingEnabled(false)`. A forced-minor denial suppresses crash capture; an ordinary denial omits the analytics context.
+- The sample has no shutdown code on purpose. The SDK installs its own lifecycle host, and on the quit and pause callbacks that Unity raises it retries the writes it still owes: pending events where a spool exists, and the consent receipt. That is one retry, not a guarantee. Do not call `CloseAsync` from `OnApplicationQuit`: that callback returns `void`, so the first `await` hands control back to Unity and the continuation may never run. [Shutdown](#shutdown) has the details.
 
 `Initialize` must run on the Unity main thread (it resolves persisted anonymous-id and consent state through PlayerPrefs). `Track` is safe to call from any thread. Keep a non-real `sp_` placeholder in source control and load production keys from your normal secret delivery path.
 
@@ -143,7 +72,7 @@ public sealed class ShardPilotQuickstart : MonoBehaviour
 
 These default-off opt-ins are included in `0.14.0-alpha`. Until its tag is
 published, use UPM's local-package flow with the release candidate.
-Add them to the initializer above only after configuring crash credentials and
+Add them to the `ShardPilotConfig` of the sample only after configuring crash credentials and
 an eligible age/consent decision (see [Crash capture](#crash-capture)):
 
 ```csharp
@@ -239,7 +168,10 @@ sends nothing. A session start still waiting for its spool write on another
 thread is waited for, but never past the close's deadline; past it the close
 ends nothing and records `close_session_end_unresolved` in
 `Snapshot().LastError`. The close then drains what is queued, retrying a
-retryable failure once, and answers:
+retryable failure once. Tutorial and progression starts that waited for room in
+the queue and resource sums not sent yet belong to that drain. When no spool
+takes them, the close keeps retrying for them until its deadline, at the pace of
+the regular retries. It answers:
 
 | Result | Retryable | Meaning |
 |---|---|---|
@@ -479,7 +411,11 @@ The SDK does **not** emit banned legacy envelope fields (`project_id`, `game_id`
 | Helper / usage | Wire `event_name` |
 |---|---|
 | `SessionStart()` | `app.session_started` |
-| screen views (via `Track`) | `app.screen_view` |
+| `ScreenView(name)` | `app.screen_view` |
+| `FeatureUsed(key)` | `app.feature_used` |
+| `StartTutorial(id)` and its `Step`, `Complete`, `Skip` | `tutorial_start`, `tutorial_step_complete`, `tutorial_complete`, `tutorial_skip` |
+| `ShardPilotGameplay.StartProgression(kind, name)` and its `Finish` | `progression_start`, `progression_end` |
+| `ShardPilotGameplay.Earn`, `Spend` | `economy_tx` |
 | `TrackLevelStart(levelId, attempt)` | `level_start` |
 | `TrackLevelComplete(levelId, attempt, durationMs[, score])` | `level_complete` |
 | `TrackLevelFail(levelId, attempt, durationMs[, failReason])` | `level_fail` |
@@ -510,6 +446,67 @@ Event batches, crash reports, consent receipts and non-objection records also
 retry HTTP `404` and `421` responses without a ShardPilot error code. Each
 retry preserves the original identifiers and follows the same backoff and
 delivery limits. A response with an error code follows its specific rule.
+
+## Screens, tutorials, rounds and resources
+
+Screens, features and tutorials are for every app. Their calls are on `ShardPilotSdk` and on the client:
+
+```csharp
+ShardPilotSdk.ScreenView("shop");
+ShardPilotSdk.FeatureUsed("daily_bonus");
+
+var intro = ShardPilotSdk.StartTutorial("intro");
+intro.Step("move", index: 1);
+intro.Step("jump", index: 2);
+intro.Complete(); // or intro.Skip()
+```
+
+Rounds and resources are in the optional assembly `ShardPilot.Unity.Gameplay`. A script without an assembly definition reaches it at once; a game with its own `.asmdef` adds `ShardPilot.Runtime` and `ShardPilot.Unity.Gameplay` to its references:
+
+```csharp
+using ShardPilot.Gameplay;
+
+var level = ShardPilotGameplay.StartProgression("level", "level_12",
+    new ShardPilotProgressionOptions { Index = 12, Attempt = 1 });
+ShardPilotGameplay.Earn("coins", 50, "chest",
+    new ShardPilotResourceOptions { Progression = level, BalanceAfter = 350 });
+level.Finish(ShardPilotProgressionResult.Failure, new ShardPilotFinishOptions { Reason = "no_moves" });
+
+level.Reopen(); // the same try goes on, for a video or a gem
+level.Finish(ShardPilotProgressionResult.Success, new ShardPilotFinishOptions { Score = 1250 });
+```
+
+A progression is anything that begins, lasts and ends: a level, a match, a round, a run, a quest. The SDK owns the open ones. `CurrentProgression(kind)` gives the newest, also from another scene. `RestoreProgression(id, kind)` goes on with one after a restart and sends nothing. Durations are active time, without the time in the background. `StartTutorial`, `StartProgression` and `RestoreProgression` never return null: a refused one is an object that refuses, and its `LastError` says why.
+
+### What an answer means
+
+Each of these calls returns a `bool` or an object and has an overload with `out string error`; `CurrentProgression` only looks, and gives null when nothing fits. An accepted call is sent. A refused call changed nothing.
+
+| `error` | Meaning |
+|---|---|
+| `consent_pending` | The player has not answered yet. `StartTutorial` and `StartProgression` still give an object that works. Everything else is not kept. |
+| `consent_denied` | The player said no. An object that was open then refuses for good, also after a later yes. |
+| `queue_full` | Neither the queue nor the storage has room, or 64 sums wait already. A tutorial or a progression stays open with its clock running: make the call again later. |
+| `event_too_large` | The event would be over 2,048 bytes: shorten the names or the properties. |
+| `reserved_prop_prefix`, `invalid_prop_value` | A property name begins with `sp_`, or a property cannot be read. |
+| `invalid_...` | The named argument is unusable, such as `invalid_kind` for a kind with a digit, or `invalid_amount` for an amount that is not above 0. |
+| `already_ended`, `not_ended` | A second end without `Reopen`, or a `Reopen` of one that is open. |
+| `source_not_client` | These calls are for a game client (`Source = ShardPilotSource.Client`). |
+| `shutdown`, `client_not_initialized` | The client is closed or closing, or `Initialize` has not run. |
+
+### Before the answer about consent
+
+Begin the tutorial or the first level when it begins, also in front of the consent page. If it is still open when the player says yes, or when a [declaration that the player did not object](#start-undecided-for-non-objection-recording-v0161-alpha) is recorded, its start is sent with `late: true`, in the session that the game opens next. When no session opens for a minute, the start opens one. What was done or ended before the answer is never sent.
+
+### Sums of resources
+
+Calls of `Earn` and `Spend` with the same resource, reason, item and progression are added up into one event a minute (`amount`, `count`, the last `balance_after`). A sum also leaves at the end of its progression, before its session ends, and when the app goes to the background. A call with its own `Props` goes out alone and at once.
+
+What was accepted belongs to the session that was open at the call, and carries the time of the last call in it. While the app is in the background, for example behind a rewarded ad, a call belongs to the session that was paused, and it is saved at once.
+
+When the queue and the storage are full, sums and starts wait in memory. The SDK tries again as soon as the queue has room, and otherwise after a second, then two, and so on up to a minute.
+
+`Progression` names the object, `ProgressionId` only its id. The object knows that a denial has withdrawn it; an id is taken as it is.
 
 ## Diagnostics
 
@@ -659,17 +656,20 @@ Absent, refused, invalid or fenced replies carry no advisory. References are nev
 cached or reused across requests. `Supports("consent_policy_advisory")` detects this
 preview surface; it does not promise non-objection recording or analytics admission.
 Available signals omit reasons; unavailable signals carry a known reason.
-`AgeAdsRules = true` asks for the version 1 age and ads rules and sends `age_ads_rules_schema` instead of an age:
+`AgeAdsRules = true` asks for the version 3 age and ads rules and sends `age_ads_rules_schema` instead of an age:
 with it, a non-null `AgeBand` is `invalid_request`. A validated resolved reply exposes them through nullable
-`decision.AgeAdsRules`: rules version, minimum admission age, minimum personalised-ads age, whether a consent window
+`decision.AgeAdsRules`: rules version, minimum admission age, minimum personalised-ads age, minimum age for measuring
+your own advertising (`MinimumAdMeasurementAge`), whether a game may
+[start without the age question](#start-without-the-age-question) (`StartWithoutAgeQuestion`), whether a consent window
 must come before the ad SDK, half-open age ranges that need separate consent for ads, the personalised-ads mode
 (`consent_window`, `opt_out` or `opt_in`), the nullable EEA teen rule `TeenAds` (digital consent age 13 to 16 and
 `no_consent_only` below it) and nullable text IDs. A missing
 object means no rules; a malformed or unknown-version object makes the reply `invalid_response`. The SDK neither stores
-nor applies the rules. `Supports("consent_policy_age_ads_rules")` detects this surface.
+nor applies the rules. `Supports("consent_policy_age_ads_rules")` detects this surface. Version 3 needs the ShardPilot
+service of 24 December 2026 or later: an older self-hosted copy answers `invalid_request`.
 Refusals cannot carry advisory data. A known advisory row may have no estimate;
 a resolved country without its own row may use `OTHER`.
-A non-objection declaration is separate host data: `eligible_adult`, four explicit
+A non-objection declaration is separate host data: the age evidence, explicit
 true attestations, advisory matrix/row/jurisdiction and notice provenance. Its closed
 shape rejects caller-supplied actor, scope and receipt fields. Capturing this data
 grants no consent or analytics permission and performs no recording request.
@@ -680,8 +680,8 @@ equivalent. Pass an `IDictionary<string, object>` with exactly these host fields
 | --- | --- |
 | `advisory` | Map with `matrix`, `row_id` and two-letter uppercase `jurisdiction` from the validated advisory. |
 | `advisory.matrix` | Map with `docs_commit`, `file_sha256` and `date` copied from its matrix. |
-| `age_evidence_class` | `"eligible_adult"`. |
-| `attestation` | Map with `notice_provided`, `free_simple_objection_provided`, `did_not_object` and `eligible`, each explicitly `true`. |
+| `age_evidence_class` | `"eligible_adult"` when the player told an adult age, or `"not_asked"` when nobody asked it. |
+| `attestation` | Map with `notice_provided`, `free_simple_objection_provided` and `did_not_object`, each explicitly `true`. `"eligible_adult"` needs `eligible` as `true` too; `"not_asked"` must not have it. |
 | `notice_version`, `notice_locale`, `policy_version` | Identifiers for the notice actually presented and its locale; never notice text. |
 
 Do not infer these attestations from an advisory estimate or fabricate matrix provenance.
@@ -706,14 +706,16 @@ then they leave in order with their own times. Until then `Flush` answers
 A definite refusal by the service (an HTTP `4xx` other than `408` and `429`, or an invalid
 acknowledgement) deletes what waited. Declaring the same again continues the wait. A
 different declaration, another player or scope, or a denial ends it and deletes its events.
+One change deletes nothing: `"eligible_adult"` after `"not_asked"`, for a player who tells
+the age later.
 
 Waiting events follow [Offline durability](#offline-durability): they are saved on the
 device and survive the end of the game. The next launch keeps them until your game declares.
-The same declaration for the same player, or a grant by that player, releases them. Any
-other declaration deletes them. A declaration that the service recorded in an earlier
+The same declaration for the same player, that player's `"eligible_adult"` after `"not_asked"`,
+or a grant by that player releases them. Any other declaration deletes them. A declaration that the service recorded in an earlier
 launch lets the same declaration send at once; its new receipt still goes out.
 With `PurchaseReferenceEnabled`, call `FetchPurchaseReference` after a grant
-or a current recording acknowledgement for the same anonymous installation.
+or a current recording acknowledgement of an `"eligible_adult"` for the same anonymous installation.
 The service checks eligibility again. Pass a successful reference unchanged
 to the store. On refusal, continue checkout without a reference.
 Ad impression revenue requires an analytics grant or a current non-objection
@@ -757,6 +759,100 @@ retry/idempotency behavior are unchanged. This wire change is included in `v0.12
   whether a crash may be collected.
 
 - **Crash-reporting opt-out (`SetCrashReportingEnabled(bool)` / `IsCrashReportingEnabled(out string reason)`):** the crash plane's own persisted setting (PlayerPrefs key `shardpilot.crash.enabled`), INDEPENDENT of analytics consent. Crash diagnostics run on a legitimate-interest basis — ON by default with no first-run decision. Disabling stops **collection as well as sending**: captures refuse before any report is prepared or persisted (`LastError = crash_disabled`), breadcrumbs are neither recorded nor retained (disabling clears the ring), and the pending backlog stops re-sending. The setting fails **closed**: an unreadable or malformed (non-boolean) persisted value disables the plane (`settings_read_failed`) instead of silently defaulting to sending; an absent record is the default (enabled), and an unreadable analytics-**consent** record also fails the crash plane closed (it may have carried a denial, whose crash-spool wipe is then applied) — that hold outranks a later `SetCrashReportingEnabled(true)` and lifts only on the next explicit `SetConsent` decision. The decision is process-wide immediately: it propagates to every live client (the persisted key is global; consent grants propagate the same way), and a disable synchronizes with any in-flight dispatch handoff before returning. A failed persist returns `false` (`LastError = crash_persist_failed`) while the in-memory decision still applies for the session — and a failed ENABLE is never readable by a later construction, which therefore stays fail-closed. Call from the Unity main thread.
+
+### Start without the age question
+
+In some places a game for a general audience of 13 and older may start at once. It tells the player in one line what it
+collects and shows where to turn that off. The service knows these places, so the game asks it at every launch. A game for
+children, or one whose audience includes children under 13, never starts this way.
+
+1. Ask for the rules and the advisory reference in one request: `AgeAdsRules = true` and `Advisory = true`.
+2. Leave the question out only when `AgeAdsRules.StartWithoutAgeQuestion` is `true` and `Advisory.Estimate` is
+   `SOFT_OPT_OUT`. In every other case, also without an answer in time, ask the age first as before.
+3. Show the line and the switch, start with `InitializeForNonObjection`, and declare `"not_asked"` at every launch.
+
+```csharp
+void OnPolicy(ShardPilotConsentPolicyDecision decision)
+{
+    var place = decision.Advisory;
+    if (decision.AgeAdsRules?.StartWithoutAgeQuestion != true || place?.Estimate != "SOFT_OPT_OUT")
+    {
+        AskTheAge();
+        return;
+    }
+
+    var started = ShardPilotSdk.InitializeForNonObjection(config, crashReportingEnabled: true); // needs CrashKey and CrashUrl
+    if (started.Error == "startup_consent_decided" || started.Error == "consent_forced_minor")
+    {
+        // The player decided in an earlier launch: the SDK starts with that decision.
+        ShardPilotSdk.Initialize(config);
+        return;
+    }
+    if (!started.Success)
+    {
+        Debug.LogError("ShardPilot did not start: " + started.Error);
+        return;
+    }
+
+    ShowTheLineAndTheSwitch();
+    Declare(place, adult: false); // true once the player has told an adult age
+    ShardPilotSdk.SessionStart();
+}
+
+void Declare(ShardPilotConsentPolicyAdvisory place, bool adult)
+{
+    var attestation = new Dictionary<string, object>
+    {
+        ["notice_provided"] = true,
+        ["free_simple_objection_provided"] = true,
+        ["did_not_object"] = true
+    };
+    if (adult) attestation["eligible"] = true;
+    ShardPilotSdk.RecordNonObjection(new Dictionary<string, object>
+    {
+        ["advisory"] = new Dictionary<string, object>
+        {
+            ["matrix"] = new Dictionary<string, object>
+            {
+                ["docs_commit"] = place.Matrix.DocsCommit,
+                ["file_sha256"] = place.Matrix.FileSha256,
+                ["date"] = place.Matrix.Date
+            },
+            ["row_id"] = place.RowId,
+            ["jurisdiction"] = place.Jurisdiction
+        },
+        ["age_evidence_class"] = adult ? "eligible_adult" : "not_asked",
+        ["attestation"] = attestation,
+        ["notice_version"] = "start-line-1",
+        ["notice_locale"] = "en",
+        ["policy_version"] = "privacy-7"
+    }, result =>
+    {
+        // This can run on another thread: read the field in Update, and ask the age there.
+        if (result.Error == "age_question_required") ageQuestionRequired = true;
+    });
+}
+```
+
+`age_question_required` means that the service sees the player in another place now, or cannot tell the place. What waited is
+deleted, and the game asks the age. A player signed in through a token provider is always asked: for them the call answers
+`non_objection_ineligible`.
+
+While nobody has asked the age, ordinary events, ad revenue and crash reports go out. Experiments, Promotions, remote-config
+targeting and purchase references stay closed: `FetchPurchaseReference` answers `consent_required`, and the checkout goes on
+without a reference. An unknown age is no adult age for your ad SDKs either: give them the settings for a minor.
+
+What the player does later decides what follows:
+
+| The player | The game calls |
+| --- | --- |
+| turns it off | `SetConsent(false)` |
+| tells an age below one of the minimum ages | `SetConsent(ShardPilotConsentDecision.DeniedForcedMinor)`, final for this installation |
+| tells an adult age | the same declaration as `"eligible_adult"`, from then on at every launch |
+
+An adult age costs nothing that was taken before. Waiting events, the open session, rounds and tutorials go on, also when the
+game was closed in between. The service keeps both records, and an event counts on a record that was made before it. A first
+record that is still on its way therefore goes out first. `Supports("start_without_age_question")` detects all of this.
 
 ## Offline durability
 
@@ -958,7 +1054,7 @@ In current source, a positive `Retry-After` on `429` or `5xx` also opens an in-m
 ## Experiments (dark by default)
 
 **Explicit application availability:** this flow was introduced in `0.11.0-alpha`;
-the examples below use the `0.25.0-alpha` scope API. Install its tag after
+the examples below use the `0.26.0-alpha` scope API. Install its tag after
 publication, or use UPM's local-package flow for the candidate. Before enabling it
 against a deployment, the owner must verify the assignment and application
 routes, publishable-key permission, and sealed-fact ingest support.
@@ -1178,7 +1274,7 @@ The [More Games Shelf sample](../Samples~/MoreGamesShelf/README.md) shows the bu
 Enable `PurchaseReferenceEnabled` to request an opaque reference for the
 anonymous installation before checkout. Use the publishable key and a
 stable anonymous identifier. The installation needs a current analytics
-grant or an acknowledged non-objection for that anonymous actor. The SDK
+grant or an acknowledged non-objection of an eligible adult for that anonymous actor. The SDK
 rechecks the original permission before dispatch, when the response arrives,
 at callback delivery and on cache reads.
 

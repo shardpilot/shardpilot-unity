@@ -20,6 +20,8 @@ namespace ShardPilot
             ShardPilotJsonParser.TryParseObject(body, out var wire);
             return ShardPilotJson.CaptureMap(Host(wire));
         }
+        internal static bool AgeNotAsked(string body) =>
+            ShardPilotJsonParser.TryParseObject(body, out var wire) && ShardPilotNonObjection.AgeNotAskedIn(wire);
         internal static bool Valid(ShardPilotConsentOutboxEntry entry)
         {
             try
@@ -44,12 +46,14 @@ namespace ShardPilot
         private Action _nonObjectionPulse;
         private DateTime _nonObjectionRetryNotBefore = DateTime.MinValue;
 
-        private ShardPilotConsentOutboxEntry RetainNonObjection(ShardPilotNonObjection.SnapshotValue snapshot, long generation,
+        // The receipts to send, in this order. The service counts an event on a declaration that was made before it. So what was taken
+        // before the age was known needs the record that nobody had asked it, and that one goes first if it still waits.
+        private Queue<ShardPilotConsentOutboxEntry> RetainNonObjection(ShardPilotNonObjection.SnapshotValue snapshot, long generation,
             string actor, string kind, string anonymous, string workspace, string app, string environment, out string error)
         {
             error = "consent_outbox_write_failed";
             if (_consentOutbox.LoadFailed && !PersistConsentOutbox()) return null;
-            ShardPilotConsentOutboxEntry entry;
+            ShardPilotConsentOutboxEntry entry, earlier;
             lock (_gate)
             {
                 error = "non_objection_ineligible";
@@ -58,8 +62,10 @@ namespace ShardPilot
                 var entries = _consentOutbox.OwnScope.SnapshotEntries();
                 if (entries.Any(item => !item.IsNonObjection && !item.AnalyticsGranted && item.ActorIdentifier == actor && item.Kind == kind)) return null;
                 var host = ShardPilotJson.CaptureMap(snapshot.ToMap());
-                entry = entries.FirstOrDefault(item => item.IsNonObjection && item.ActorIdentifier == actor && item.Kind == kind &&
-                    item.AnonymousId == anonymous && item.WorkspaceId == workspace && item.AppId == app && item.EnvironmentId == environment && ShardPilotNonObjectionReceipt.HostKey(item.NonObjectionBody) == host);
+                var own = entries.FindAll(item => item.IsNonObjection && item.ActorIdentifier == actor && item.Kind == kind &&
+                    item.AnonymousId == anonymous && item.WorkspaceId == workspace && item.AppId == app && item.EnvironmentId == environment);
+                entry = own.Find(item => ShardPilotNonObjectionReceipt.HostKey(item.NonObjectionBody) == host);
+                earlier = snapshot.AgeNotAsked ? null : own.FindLast(item => ShardPilotNonObjectionReceipt.AgeNotAsked(item.NonObjectionBody));
                 if (entry == null)
                 {
                     error = "consent_outbox_full";
@@ -72,10 +78,15 @@ namespace ShardPilot
                     entry.NonObjectionBody = ShardPilotJson.CaptureMap(wire);
                     if (!_consentOutbox.OwnScope.Matches(entry) || !_consentOutbox.AppendToMirror(entry)) return null;
                 }
+                _nonObjectionSaves++;
             }
             error = "consent_outbox_write_failed";
-            if (_consentOutbox.HasDurableBackend && !PersistConsentOutbox()) return null;
-            error = null; return entry;
+            if (!SaveNonObjectionReceipts()) return null;
+            error = null;
+            var receipts = new Queue<ShardPilotConsentOutboxEntry>();
+            // A full outbox gives up the older one.
+            if (earlier != null && _consentOutbox.OwnScope.Contains(earlier.IdempotencyKey)) receipts.Enqueue(earlier);
+            receipts.Enqueue(entry); return receipts;
         }
 
         private bool RetireNonObjection(ShardPilotConsentOutboxEntry entry, Func<string> current)
@@ -84,9 +95,24 @@ namespace ShardPilot
             {
                 if (current() != null || _consentOutbox.IsDisowned) return false;
                 _consentOutbox.OwnScope.RemoveFromMirror(entry.IdempotencyKey);
+                _nonObjectionSaves++;
             }
-            if (_consentOutbox.HasDurableBackend) PersistConsentOutbox();
+            SaveNonObjectionReceipts();
             return true;
+        }
+
+        // Counts the changes of the receipts that are on their way to the disk. Until each is there the outbox is unsaved, which else
+        // means that the storage failed and closes the admission: a batch that leaves just then would be lost. Under _gate.
+        private int _nonObjectionSaves;
+        internal Action NonObjectionReceiptsUnsavedHookForTesting;
+        private bool SaveNonObjectionReceipts()
+        {
+            try
+            {
+                NonObjectionReceiptsUnsavedHookForTesting?.Invoke();
+                return !_consentOutbox.HasDurableBackend || PersistConsentOutbox();
+            }
+            finally { lock (_gate) _nonObjectionSaves--; }
         }
 
         private async Task WaitNonObjectionRetry(long generation, CancellationToken token)

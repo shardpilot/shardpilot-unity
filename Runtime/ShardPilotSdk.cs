@@ -24,7 +24,8 @@ namespace ShardPilot
         public static void InvalidateConsentPolicy() => ShardPilotConsentPolicy.Invalidate();
 
         /// <summary>Submits a non-objection declaration through the initialized client. The latest host call
-        /// supersedes any pending one, which completes with non_objection_superseded.</summary>
+        /// supersedes any pending one, which completes with non_objection_superseded.
+        /// See <see cref="ShardPilotClient.RecordNonObjection"/> for its two forms.</summary>
         public static void RecordNonObjection(EventProperties? record, Action<ShardPilotResult> callback)
         {
             if (callback == null) throw new ArgumentNullException(nameof(callback));
@@ -114,10 +115,12 @@ namespace ShardPilot
         /// - <c>schema_revision_declaration</c>: false; engine builds do not declare it.
         /// - <c>consent_policy_advisory</c>: prepares validated advisory reference snapshots;
         ///   it does not promise non-objection recording or analytics admission.
-        /// - <c>consent_policy_age_ads_rules</c>: prepares validated version 1 age and ads rules on request;
+        /// - <c>consent_policy_age_ads_rules</c>: prepares validated age and ads rules on request;
         ///   the SDK neither stores nor applies them.
         /// - <c>analytics_non_objection</c>: a current recorded ACK admits ordinary analytics
         ///   in process while consent stays Unknown; special consumers require a grant.
+        /// - <c>start_without_age_question</c>: the age and ads rules say where a game may start without asking the
+        ///   age, and <c>RecordNonObjection</c> takes a declaration that says so.
         /// - <c>promotions_shelf</c>: supports the opt-in More Games shelf and local lineup API.
         /// </summary>
         public static bool Supports(string? capability)
@@ -128,6 +131,7 @@ namespace ShardPilot
                 case "consent_policy_advisory":
                 case "consent_policy_age_ads_rules":
                 case "analytics_non_objection":
+                case "start_without_age_question":
                 case "consent_state_denied_forced_minor":
                 case "experiments_age_band":
                 // The experiment-assignment consumer exists: the config knob
@@ -296,6 +300,10 @@ namespace ShardPilot
                     // the background close still drain what is owed.
                     previous.DisownExperimentsForHandoff();
 
+                    // What was accepted for the previous player goes out as
+                    // that player's, with the remnant below.
+                    previous.FlushGameplay(GameplayFlush.All);
+
                     // Persist the old remnant synchronously (file write only,
                     // no network) BEFORE the replacement exists — this is
                     // what hands the remnant over, since the new client's
@@ -317,6 +325,7 @@ namespace ShardPilot
                     // successor is published so nothing can observe the
                     // restored-but-condemned state.
                     client.AdoptExperimentDebtsFromPredecessor(previous);
+                    client.AdoptAppAndGameplayStateFromPredecessor(previous);
                 }
 
                 _client = client;
@@ -647,6 +656,61 @@ namespace ShardPilot
         {
             var client = Client;
             return client != null && client.TrackExperimentOutcome(experimentKey, outcomeKey, outcomeValue);
+        }
+
+        /// <summary>Emits <c>app.screen_view</c> v1 on the singleton client with
+        /// <c>screen_name</c> and <c>previous_screen_name</c>. Never emits <c>mobile_screen_view</c>.</summary>
+        public static bool ScreenView(string name, EventProperties? props = null)
+        {
+            return ScreenView(name, props, out _);
+        }
+
+        /// <summary>Emits <c>app.screen_view</c> v1 on the singleton client and reports any refusal code via <paramref name="error"/>.</summary>
+        public static bool ScreenView(string name, EventProperties? props, out string? error)
+        {
+            var client = Client;
+            if (client == null)
+            {
+                error = "client_not_initialized";
+                return false;
+            }
+            return client.ScreenView(name, props, out error);
+        }
+
+        /// <summary>Emits <c>app.feature_used</c> v1 on the singleton client.</summary>
+        public static bool FeatureUsed(string key, EventProperties? props = null)
+        {
+            return FeatureUsed(key, props, out _);
+        }
+
+        /// <summary>Emits <c>app.feature_used</c> v1 on the singleton client and reports any refusal code via <paramref name="error"/>.</summary>
+        public static bool FeatureUsed(string key, EventProperties? props, out string? error)
+        {
+            var client = Client;
+            if (client == null)
+            {
+                error = "client_not_initialized";
+                return false;
+            }
+            return client.FeatureUsed(key, props, out error);
+        }
+
+        /// <summary>Starts or resumes a stateful tutorial/onboarding handle on the singleton client.</summary>
+        public static ShardPilotTutorial StartTutorial(string id, ShardPilotTutorialOptions? options = null)
+        {
+            return StartTutorial(id, options, out _);
+        }
+
+        /// <summary>Starts or resumes a stateful tutorial/onboarding handle on the singleton client and reports any refusal code via <paramref name="error"/>.</summary>
+        public static ShardPilotTutorial StartTutorial(string id, ShardPilotTutorialOptions? options, out string? error)
+        {
+            var client = Client;
+            if (client == null)
+            {
+                error = "client_not_initialized";
+                return ShardPilotTutorial.CreateUninitialized(id, error);
+            }
+            return client.StartTutorial(id, options, out error);
         }
 
         /// <summary>Typed progression verb on the singleton client: emits

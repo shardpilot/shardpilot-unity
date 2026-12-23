@@ -15,7 +15,7 @@ namespace ShardPilot
         public string Store, StoreRegion;
         public ShardPilotConsentPolicyAgeBand AgeBand;
         public bool Advisory;
-        /// <summary>Asks for the version 1 age and ads rules; off by default. A request that asks for them sends no age band.</summary>
+        /// <summary>Asks for the version 3 age and ads rules; off by default. A request that asks for them sends no age band.</summary>
         public bool AgeAdsRules;
         /// <summary>Optional total preparation deadline, a whole number of seconds from 1 to 10; null keeps two seconds.</summary>
         public TimeSpan? Deadline;
@@ -75,12 +75,18 @@ namespace ShardPilot
         { DigitalConsentAge = digitalConsentAge; BelowDigitalConsentMode = belowDigitalConsentMode; }
     }
 
-    /// <summary>Version 1 age and ads rules exactly as the server sent them. The SDK neither stores nor applies them.</summary>
+    /// <summary>Version 3 age and ads rules exactly as the server sent them. The SDK neither stores nor applies them.</summary>
     public sealed class ShardPilotAgeAdsRules
     {
         public string RulesVersion { get; }
         public int MinimumAdmissionAge { get; }
         public int MinimumPersonalisedAdsAge { get; }
+        /// <summary>The age from which the game may measure its own advertising. Nothing to compare while nobody has asked the age.</summary>
+        public int MinimumAdMeasurementAge { get; }
+        /// <summary>True where a game for a general audience of 13 and older may start without asking the player's age. The game
+        /// then declares that nobody asked it: see <see cref="ShardPilotClient.RecordNonObjection"/>. False, or no rules at all:
+        /// ask the age first.</summary>
+        public bool StartWithoutAgeQuestion { get; }
         public bool AdSdkConsentWindowRequired { get; }
         public IReadOnlyList<ShardPilotAgeRange> AdSdkSeparateConsentAgeRanges { get; }
         /// <summary>How adults choose personalised ads: consent_window, opt_out or opt_in.</summary>
@@ -90,11 +96,12 @@ namespace ShardPilot
         public string? AdmissionTextId { get; }
         public string? ConsentWindowTextId { get; }
         public string? SeparateAdsConsentTextId { get; }
-        internal ShardPilotAgeAdsRules(string rulesVersion, int minimumAdmissionAge, int minimumPersonalisedAdsAge, bool consentWindowRequired,
-            IReadOnlyList<ShardPilotAgeRange> ranges, string mode, ShardPilotTeenAdsRules? teenAds, string? admission, string? consentWindow,
+        internal ShardPilotAgeAdsRules(string rulesVersion, int minimumAdmissionAge, int minimumPersonalisedAdsAge,
+            int minimumAdMeasurementAge, bool startWithoutAgeQuestion, bool consentWindowRequired, IReadOnlyList<ShardPilotAgeRange> ranges, string mode, ShardPilotTeenAdsRules? teenAds, string? admission, string? consentWindow,
             string? separateAdsConsent)
         {
             RulesVersion = rulesVersion; MinimumAdmissionAge = minimumAdmissionAge; MinimumPersonalisedAdsAge = minimumPersonalisedAdsAge;
+            MinimumAdMeasurementAge = minimumAdMeasurementAge; StartWithoutAgeQuestion = startWithoutAgeQuestion;
             AdSdkConsentWindowRequired = consentWindowRequired; AdSdkSeparateConsentAgeRanges = ranges; PersonalisedAdsMode = mode; TeenAds = teenAds;
             AdmissionTextId = admission; ConsentWindowTextId = consentWindow; SeparateAdsConsentTextId = separateAdsConsent;
         }
@@ -129,6 +136,8 @@ namespace ShardPilot
         private static readonly UTF8Encoding Utf8 = new UTF8Encoding(false, true);
         private static readonly object OrderGate = new object();
         // A cold request over a mobile network can take several seconds.
+        // The service answers with the version that was asked for, or without rules.
+        private const long RulesSchema = 3;
         private const double DefaultDeadlineSeconds = 15, MinDeadlineSeconds = 1, MaxDeadlineSeconds = 15;
         private enum LaunchMark { Ready, InFlight, Spent }
         private static string _context;
@@ -364,22 +373,26 @@ namespace ShardPilot
             var age = plan["max_age_seconds"];
             if (!(age is long whole && whole >= 0) && !(age is double number && number >= 0 && !double.IsInfinity(number) && Math.Floor(number) == number)) return false;
             // Rules are taken only on a resolved reply to a request that asked for them, and only whole.
-            if (plan.ContainsKey("age_ads_rules") && (refusal || !Equals(Member(request, "age_ads_rules_schema"), 1L) ||
+            if (plan.ContainsKey("age_ads_rules") && (refusal || !Equals(Member(request, "age_ads_rules_schema"), RulesSchema) ||
                 Rules(Map(plan["age_ads_rules"])) == null)) return false;
             return !plan.ContainsKey("advisory") || !refusal && Equals(Member(request, "advisory"), true) && ValidAdvisory(Map(plan["advisory"]));
         }
 
         private static ShardPilotAgeAdsRules Rules(Dictionary<string, object> map)
         {
-            if (!Shape(map, "schema_version rules_version minimum_admission_age minimum_personalised_ads_age " +
-                "ad_sdk_consent_window_required ad_sdk_separate_consent_age_ranges personalised_ads_mode teen_ads text_ids", "", "teen_ads")) return null;
+            if (!Shape(map, "schema_version rules_version minimum_admission_age minimum_personalised_ads_age minimum_ad_measurement_age " +
+                "start_without_age_question ad_sdk_consent_window_required ad_sdk_separate_consent_age_ranges personalised_ads_mode teen_ads text_ids",
+                "", "teen_ads")) return null;
             var texts = Map(map["text_ids"]); var ranges = map["ad_sdk_separate_consent_age_ranges"] as List<object>;
-            if (!Equals(map["schema_version"], 1L) || !(map["rules_version"] is string version) || !Regex.IsMatch(version, @"\Asha256:[a-f0-9]{64}\z") ||
+            if (!Equals(map["schema_version"], RulesSchema) || !(map["rules_version"] is string version) || !Regex.IsMatch(version, @"\Asha256:[a-f0-9]{64}\z") ||
                 !Age(map["minimum_admission_age"], 13, 150, out var admission) || !Age(map["minimum_personalised_ads_age"], 18, 150, out var personalised) ||
+                !Age(map["minimum_ad_measurement_age"], 13, 150, out var measurement) || !(map["start_without_age_question"] is bool start) ||
                 !(map["ad_sdk_consent_window_required"] is bool window) || ranges == null || ranges.Count > 69 ||
                 !OneOf(map["personalised_ads_mode"], "consent_window", "opt_out", "opt_in") ||
                 !Shape(texts, "", "admission consent_window separate_ads_consent") ||
                 !texts.Values.All(id => id is string text && Regex.IsMatch(text, @"\A[a-z][a-z0-9_]{0,63}\z"))) return null;
+            // A place whose own rules need the age cannot let the game start without it.
+            if (start && (admission > 13 || window || ranges.Count > 0)) return null;
             ShardPilotTeenAdsRules teen = null;
             if (Member(map, "teen_ads") != null)
             {
@@ -398,7 +411,7 @@ namespace ShardPilot
                     !Age(range["max_age_exclusive"], 14, 151, out var max) || min >= max) return null;
                 typed.Add(new ShardPilotAgeRange(min, max));
             }
-            return new ShardPilotAgeAdsRules(version, admission, personalised, window, typed.AsReadOnly(), (string)map["personalised_ads_mode"], teen,
+            return new ShardPilotAgeAdsRules(version, admission, personalised, measurement, start, window, typed.AsReadOnly(), (string)map["personalised_ads_mode"], teen,
                 Member(texts, "admission") as string, Member(texts, "consent_window") as string, Member(texts, "separate_ads_consent") as string);
         }
 
@@ -513,7 +526,7 @@ namespace ShardPilot
                 { { "vocabulary", age.Vocabulary }, { "band", age.Band } });
             asker = ShardPilotJson.CaptureMap(fields);
             if (context.Advisory) fields.Add("advisory", true);
-            if (context.AgeAdsRules) fields.Add("age_ads_rules_schema", 1L);
+            if (context.AgeAdsRules) fields.Add("age_ads_rules_schema", RulesSchema);
             return true;
         }
     }

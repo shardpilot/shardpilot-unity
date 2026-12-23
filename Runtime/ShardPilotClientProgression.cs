@@ -176,7 +176,10 @@ namespace ShardPilot
         /// passed — the client closed or the decision changed in the same
         /// instant, or a full queue with no spool (the stats say which).</summary>
         private bool EnqueueTypedEvent(string eventName, Dictionary<string, object> props, out string error,
-            DateTime occurredAt = default)
+            DateTime occurredAt = default, int? schemaVersion = null,
+            bool preserveNonObjectionOrigin = false, object capturedNonObjectionOrigin = null,
+            long? expectedConsentEpoch = null, bool retainOnQueueFull = false, bool closingDrain = false,
+            string sessionId = null)
         {
             error = null;
             if (_config.Source != ShardPilotSource.Client)
@@ -193,7 +196,7 @@ namespace ShardPilot
             var notifyUnknownChoice = false;
             lock (_gate)
             {
-                if (_closed)
+                if (!closingDrain && (_closed || _closeRequested))
                 {
                     error = "shutdown";
                     return false;
@@ -216,7 +219,23 @@ namespace ShardPilot
             }
 
             string refusal = null;
-            if (EnqueueEvent(new ShardPilotEvent { Name = eventName, Props = props, TimestampUtc = occurredAt }, refusal: code => refusal = code))
+            var ev = new ShardPilotEvent
+            {
+                Name = eventName,
+                SchemaVersion = schemaVersion,
+                Props = props,
+                SessionId = sessionId,
+                TimestampUtc = occurredAt
+            };
+            if (preserveNonObjectionOrigin)
+            {
+                ev.NonObjectionOrigin = capturedNonObjectionOrigin;
+            }
+            if (EnqueueEvent(ev, refusal: code => refusal = code,
+                preserveNonObjectionOrigin: preserveNonObjectionOrigin,
+                expectedConsentEpoch: expectedConsentEpoch,
+                retainOnQueueFull: retainOnQueueFull,
+                closingDrain: closingDrain))
             {
                 return true;
             }
