@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Text.RegularExpressions;
 using Writer = ShardPilot.ShardPilotJson.JsonWriter;
 
@@ -100,15 +101,25 @@ namespace ShardPilot
                 fields.TryGetValue("nonce", out var nonce) && !string.IsNullOrWhiteSpace(nonce as string);
         }
 
-        private static string Classify(PlayReferrer data, out string proof)
+        // Every key that can be named, in the order in which it is sent. Any other key is "other".
+        private static readonly string[] ReferrerKeys =
+        {
+            "gclid", "gbraid", "wbraid", "gad_source", "gad_campaignid",
+            "utm_source", "utm_medium", "utm_campaign", "utm_content", "utm_term", "other"
+        };
+
+        // The text ends here. What leaves is the outcome, the proof and names out of the list above.
+        private static string Classify(PlayReferrer data, out string proof, out string[] keys)
         {
             proof = null;
+            keys = Array.Empty<string>();
             if (data.Unsupported) return "not_supported";
             if (data.Text == null) return "read_failed";
             if (data.Text.Length == 0) return "empty";
             if (data.Text.Length > 8192) return "malformed";
             bool google = false, partner = false;
             string token = null;
+            var named = new HashSet<string>();
             try
             {
                 foreach (var field in data.Text.Split('&'))
@@ -121,7 +132,9 @@ namespace ShardPilot
                         if (token != null || !Regex.IsMatch(value, @"\A[A-Za-z0-9._~-]{1,2048}\z")) return "malformed";
                         token = value;
                     }
-                    else if (name == "gclid" && !string.IsNullOrWhiteSpace(value)) google = true;
+                    // A key counts without a value too. Two separators in a row hold no key.
+                    else if (field.Length != 0) named.Add(Array.IndexOf(ReferrerKeys, name) < 0 ? "other" : name);
+                    if (name == "gclid" && !string.IsNullOrWhiteSpace(value)) google = true;
                     else if (name == "utm_content" && PartnerHint(value)) partner = true;
                 }
             }
@@ -129,6 +142,7 @@ namespace ShardPilot
             catch (ArgumentException) { return "malformed"; }
             if (token != null && data.InstallSeconds > 0 && data.ClickSeconds > data.InstallSeconds) return "malformed";
             proof = token;
+            keys = Array.FindAll(ReferrerKeys, named.Contains);
             return token != null ? "token" : google ? "google_click" : partner ? "partner_data" : "label";
         }
 
@@ -153,10 +167,15 @@ namespace ShardPilot
             w.Property("first_open_at", ShardPilotJson.FormatTimestamp(DateTimeOffset.FromUnixTimeMilliseconds(at).UtcDateTime));
             w.Name("grant");
             w.Raw(witness);
-            string state = Classify(data, out var token);
+            string state = Classify(data, out var token, out var keys);
             w.Name("play");
             w.BeginObject();
             w.Property("referrer_state", state);
+            if (keys.Length != 0)
+            {
+                w.Name("referrer_keys");
+                w.WriteValue(keys);
+            }
             if (token != null) w.Property("sp_token", token);
             if (data.ClickSeconds > 0 && data.ClickSeconds <= data.InstallSeconds)
                 w.Property("referrer_click_timestamp_server_seconds", data.ClickSeconds);

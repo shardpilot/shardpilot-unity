@@ -24,7 +24,7 @@ requests and their uncompressed retries; request-specific headers cannot replace
 - An owner-scoped reclaim epoch fences stale revision-one captures, preventing a retired withdrawal from becoming a fresh destructive operation after its history is removed. Weak capture metadata follows live canonical frames. A staged initial append that never attempts Write releases its capture; an attempted write requires proof of zero bytes. Ordinary replay retains the epoch, while completing prepared reclamation advances it. Fresh post-reclaim admissions remain possible.
 - Experiment cache fences, emissions, progress, mint fallback and lifecycle matching share the journal owner's confirmed namespace, separately from conservative condemnation. Regressions pair independent case-distinct directories with canonical and confirmed-alias controls. Permitted initialized consumers establish the ordinary cache root before binding; closed gates and flag-off consumers create no directory or journal. Assignment clear serializes its availability check, deletion and corrupt-marker cleanup with sibling publication.
 - When both lifecycle identities remain unbound, a matching configured namespace and tenant scope can revoke the enabled predecessor without I/O or directory creation. This pre-binding match grants no cache or projection authority; independent directories and tenants remain independent.
-- The `0.26.0-alpha` release candidate routes full batches through the mobile pause transport even while the local snapshot is in progress. See the [changelog](../CHANGELOG.md).
+- The `0.27.0-alpha` release candidate routes full batches through the mobile pause transport even while the local snapshot is in progress. See the [changelog](../CHANGELOG.md).
 - Before that tag is published, use the local-package flow for this candidate. The public API is unstable before v1.
 - Implemented and tested: app-first event tracking, sessions, bounded async batching over UnityWebRequest, durable offline spools (analytics events AND crash reports) with resend on next launch, bearer auth, consent-first analytics gating, an independent persisted crash-reporting opt-out, sanitized crash capture, and an ETag/If-None-Match remote-config disk cache.
 - `IngestUrl` defaults to `https://ingest.shardpilot.com` and a build that omits it uses that. The IDENTIFIERS and KEYS in the samples below are placeholders: `WorkspaceKey`, `AppKey`, `EnvironmentKey` and `PublishableKey` come from your ShardPilot workspace and resolve to nothing until you supply your own.
@@ -42,21 +42,21 @@ requests and their uncompressed retries; request-specific headers cannot replace
 
 ## Installation
 
-After `v0.26.0-alpha` is published, add it as a UPM git dependency in your project's Packages/manifest.json:
+After `v0.27.0-alpha` is published, add it as a UPM git dependency in your project's Packages/manifest.json:
 
 ```json
 {
   "dependencies": {
-    "com.shardpilot.unity": "https://github.com/shardpilot/shardpilot-unity.git#v0.26.0-alpha"
+    "com.shardpilot.unity": "https://github.com/shardpilot/shardpilot-unity.git#v0.27.0-alpha"
   }
 }
 ```
 
-The snippet targets the `v0.26.0-alpha` release tag. Until it is published, add the package folder through Unity Package Manager's local-package flow. Requires Unity `2022.3` or later.
+The snippet targets the `v0.27.0-alpha` release tag. Until it is published, add the package folder through Unity Package Manager's local-package flow. Requires Unity `2022.3` or later.
 
 ## Quick start
 
-This quickstart uses the `0.26.0-alpha` scope API: `WorkspaceKey`,
+This quickstart uses the `0.27.0-alpha` scope API: `WorkspaceKey`,
 `AppKey` and `EnvironmentKey`. The earlier `v0.11.0-alpha` tag uses `*Id`
 settings; current source has no aliases for those retired property names.
 
@@ -235,7 +235,9 @@ And be exact about what durability means here. A quit or pause that Unity *repor
 
 ## AI-assisted integration
 
-Integrating with an AI coding tool (Claude Code or similar)? This repository ships a machine-readable integration guide at [`.claude/skills/shardpilot-unity-integration/SKILL.md`](../.claude/skills/shardpilot-unity-integration/SKILL.md): install, credentials, the consent-first contract, crash reporting, remote config, offline durability, and an integration-verification checklist, all verified against this SDK's source (CI checks the guide's install pin against `package.json`). Claude Code picks it up automatically when working in this repository; point other tools at the file directly. The ShardPilot docs site (`docs.shardpilot.com` — pre-launch, not yet live) will additionally publish an llms.txt family of machine-readable docs for the whole platform once it launches.
+Connecting a game with an AI coding tool (Claude Code, Cursor or similar)? Point it at [`.claude/skills/connect-a-game/SKILL.md`](../.claude/skills/connect-a-game/SKILL.md). It is one page: what every game sends, with the calls, and the check that all of it has arrived.
+
+For the details this repository ships a second, machine-readable integration guide at [`.claude/skills/shardpilot-unity-integration/SKILL.md`](../.claude/skills/shardpilot-unity-integration/SKILL.md): install, credentials, the consent-first contract, crash reporting, remote config, offline durability, and an integration-verification checklist, all verified against this SDK's source (CI checks the guide's install pin against `package.json`). Claude Code picks it up automatically when working in this repository; point other tools at the file directly. The ShardPilot docs site (`docs.shardpilot.com` — pre-launch, not yet live) will additionally publish an llms.txt family of machine-readable docs for the whole platform once it launches.
 
 ## Configuration
 
@@ -1054,7 +1056,7 @@ In current source, a positive `Retry-After` on `429` or `5xx` also opens an in-m
 ## Experiments (dark by default)
 
 **Explicit application availability:** this flow was introduced in `0.11.0-alpha`;
-the examples below use the `0.26.0-alpha` scope API. Install its tag after
+the examples below use the `0.27.0-alpha` scope API. Install its tag after
 publication, or use UPM's local-package flow for the candidate. Before enabling it
 against a deployment, the owner must verify the assignment and application
 routes, publishable-key permission, and sealed-fact ingest support.
@@ -1316,7 +1318,8 @@ Collect a separate attribution choice and confirm the current choice after
 each launch. The SDK waits for a grant receipt before contacting Play. See
 the [result table](play-install-attribution.md#interpret-the-play-result).
 An empty result means the read succeeded with an empty value. Only a valid
-token can accompany the reported outcome.
+token and the [names of known keys](play-install-attribution.md#names-of-the-keys),
+without their values, can accompany the reported outcome.
 
 If attribution intake is disabled, the SDK retries the same decision after
 backoff. The first permitted open fixes the ID, time, app version, build
@@ -1330,20 +1333,6 @@ supports in-memory AdServices capture and conversion updates from a single
 writer in development builds. Both `AppleAttributionEnabled` and
 `AppleConversionUpdatesEnabled` default to off. The SDK does not exchange
 tokens with a server.
-
-### Check a destination in a development player
-
-When navigation settles, call
-`ShardPilotDestinationProbe.Capture((app, build, scene) => Record(app, build, scene))`
-on the main thread with your own local recorder. Pair each sample with the test
-case, language and configuration revision. Match the 32-digit hexadecimal
-build GUID to the installed build. A false return means the sample is missing.
-
-On a fresh install, record startup and the promised content separately as a
-new player. For additive loading make the visible scene active first. The
-probe reads the active scene asset path and cannot distinguish panels within
-a scene. It requires no SDK initialization, changes no permissions and sends
-no analytics.
 
 ## Project layout
 

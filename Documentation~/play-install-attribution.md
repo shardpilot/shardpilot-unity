@@ -34,8 +34,9 @@ Use a new opaque ID for each choice. References start with a letter or digit and
 use up to 128 ASCII letters, digits, periods, underscores or hyphens. Persist the
 choice in the game and reassert it unchanged after each launch. Check the result
 for local recording failures. A previous grant receipt alone cannot start a read.
-The SDK queues one install with the allowed link proof and Play server times,
-never the raw query. Transport errors, throttling and server failures back off.
+The SDK queues one install with the allowed link proof, the names of known keys
+and Play server times, never the raw query. Transport errors, throttling and
+server failures back off.
 If the server replies with `{"error":"attribution_not_enabled"}` to the
 decision, the SDK keeps the choice pending and retries the same bytes after
 backoff. It honors `Retry-After` across restarts. This response grants no
@@ -87,7 +88,31 @@ The result describes the available evidence and awards no campaign credit.
 The parser checks the entire form for encoding errors before emitting a proof.
 It recognizes partner hints from a JSON object containing nonempty `data` and
 `nonce` strings directly or inside `source`. The SDK does not decrypt them.
-Retries send the same result and first-open ID without another Play read.
+Retries send the same result, key names and first-open ID without another Play
+read.
+
+### Names of the keys
+
+With `token`, `google_click`, `partner_data` and `label` the report also says
+which known keys the text had. `play.referrer_keys` holds their names only. The
+value of such a key is never sent, stored or logged. The list is closed, and the
+names always come in this order:
+
+`gclid`, `gbraid`, `wbraid`, `gad_source`, `gad_campaignid`, `utm_source`,
+`utm_medium`, `utm_campaign`, `utm_content`, `utm_term`, `other`
+
+`other` stands once for all keys outside the list. Their names are not sent. For
+example, `utm_campaign=spring&utm_source=news&ref=7` gives the state `label` and
+`["utm_source", "utm_campaign", "other"]`.
+
+A key is the text before the first `=` of a field, form-decoded once. It is
+compared exactly, and it counts without a value too. `sp_token` is never named.
+The member is absent when the text had no other key, and with `empty`,
+`malformed`, `read_failed` and `not_supported`.
+
+The names are part of the same report and need the same attribution decision of
+the player as before. Withdrawal discards them with the pending report. There is
+no new setting and no new Android permission.
 
 ## Verify on a physical phone
 
