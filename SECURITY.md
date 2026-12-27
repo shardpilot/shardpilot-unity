@@ -345,7 +345,11 @@ Alongside it, the ANR era snapshot
 (`shardpilot.aei-era.*`). **The era snapshot is itself a consent record**, not
 just crash attribution. `SerializeEraLine` writes `era_id`, `started_at_ms`,
 `ended_at_ms`, `anonymous_id`, `app_version`, `build_id`, `consent` and
-`crash_enabled`. It does **not** record a crash opt-out: an
+`crash_enabled`, plus `exit_summary` when enabled. A restart under ordinary
+analytics denial with crash reporting enabled rewrites eligible summary
+intervals with local ordinal labels, an empty anonymous ID and no grant.
+Crash opt-out and forced-minor denial still remove the snapshots.
+The snapshot does **not** record a crash opt-out: an
 entry is created only while the crash plane is open **and** `SpoolEnabled` is
 on, and always with that flag set, so an opted-out launch produces no entry
 rather than an entry describing the opt-out. An inventory naming only the cache leaves the two

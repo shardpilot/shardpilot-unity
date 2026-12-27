@@ -3,7 +3,7 @@
 Both settings default to false. Keep them off in shipped games. This preview
 can capture a token in memory and submit a conversion update to iOS. Token
 exchange, campaign reporting and receipt of Apple postback copies are separate
-server features. The preview does not configure a postback endpoint.
+server features. An optional Editor build step configures postback copies.
 
 ## Choose one writer
 
@@ -12,6 +12,56 @@ your app, leave both settings off. When your app owns these updates, make
 sure no other SDK or game code submits them. Use a development build with
 one agreed mapping of player actions to values. Never encode a player or
 device identifier in a conversion value.
+
+## Request postback copies in an iOS export
+
+The `0.27.1-alpha` package includes the `ShardPilotApplePostbackBuild` processor.
+Installing the package alone leaves the app's property list unchanged.
+Before distributing a build, confirm that the receiver accepts both kinds
+of winning postback. Copies missed by a shipped build cannot be requested by
+changing a runtime setting later.
+
+In the game's `Editor` folder, add one concrete build processor. If your
+project uses assembly definitions, reference `ShardPilot.Editor` and
+`ShardPilot.Runtime` from the Editor assembly. This example is for a test
+build that owns conversion updates. Supply the same two settings from
+your build configuration that you use in the player.
+
+```csharp
+using ShardPilot;
+using ShardPilot.Editor;
+
+public sealed class GameApplePostbacks : ShardPilotApplePostbackBuild
+{
+    protected override ShardPilotConfig CreateConfig() => new ShardPilotConfig
+    {
+        AppleAttributionEnabled = true,
+        AppleConversionUpdatesEnabled = true
+    };
+}
+```
+
+Unity calls the processor after exporting iOS. It writes these root strings
+in the app’s generated property list (Info.plist) only when both settings are on.
+
+| Apple framework | Key | Default value |
+| --- | --- | --- |
+| [SKAdNetwork](https://developer.apple.com/documentation/bundleresources/information-property-list/nsadvertisingattributionreportendpoint) | `NSAdvertisingAttributionReportEndpoint` | `https://shpl.app` |
+| [AdAttributionKit](https://developer.apple.com/documentation/adattributionkit/configuring-an-advertised-app) | `AttributionCopyEndpoint` | `https://shpl.app` |
+
+To receive the copies yourself, add `protected override string PostbackDomain => "example.org";`
+inside the class and replace the example with your registered domain.
+Use a bare domain without a scheme, subdomain, port or path. Apple determines
+the path and uses the registrable domain. Check that you control it. The
+processor refuses a conflicting destination instead of replacing it.
+
+Start from a clean export when changing settings, domains or writers. An
+unchanged export marked by this processor is rejected after disabling copies.
+Other tools can strip XML comments, so always inspect the final archived
+app's property list after all build steps. Check a clean disabled build as
+well. Neither key grants consent, displays a tracking prompt or sends an
+AdServices token. On a device, verify the choice and conversion flow below
+and check that the receiver accepts Apple's signed test copies.
 
 ## Record a choice
 

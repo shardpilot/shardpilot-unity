@@ -70,6 +70,7 @@ namespace ShardPilot
 
         /// <summary>The crash plane's enabled state at era start (fail-closed: a read failure records false).</summary>
         public bool CrashEnabled;
+        public bool ExitSummary;
 
         /// <summary>
         /// True when a record from this era must be SETTLED WITHOUT
@@ -536,7 +537,8 @@ namespace ShardPilot
         }
 
         /// <summary>
-        /// Fail-closed revocation wipe of EVERY scope's era snapshots in
+        /// A persisted ordinary denial with crashes permitted keeps only
+        /// redacted summary intervals. Revocations remove all snapshots in
         /// the directory the config resolves to — the same all-scope sweep
         /// the event and crash spools run when a denial lands, because the
         /// revoking decision is GLOBAL while era files are per-scope: an
@@ -667,6 +669,39 @@ namespace ShardPilot
                 owed => SweepDirectoryFiles(owed, markerStore, log),
                 owed => SweepDirectoryFiles(owed, markerStore, log, stampSuppressionFloor));
 
+        // An ordinary persisted analytics denial still permits crash-only
+        // reports. Retain only the eligible time intervals and build labels.
+        // A pending wipe, broken read or failed rewrite falls through to the
+        // normal destructive cleanup, including its owed-wipe markers.
+        private static bool TryKeepAnonymousSummaries(
+            string path, IShardPilotKeyValueStore markers, string markerKey, Action<string> log)
+        {
+            try
+            {
+                if (markers == null || !string.IsNullOrEmpty(markers.Get(markerKey))) return false;
+                var store = new ShardPilotAnrEraStore(path, markers, markerKey, log);
+                store.LoadFromDisk(reconcile: false);
+                int last = store._eras.Count - 1;
+                for (int i = last; i >= 0; i--)
+                {
+                    var era = store._eras[i];
+                    if (!era.ExitSummary || era.SuppressesReports || (!era.IsClosed && i != last))
+                    {
+                        store._eras.RemoveAt(i);
+                        continue;
+                    }
+                    era.EraId = "summary-" + i.ToString(CultureInfo.InvariantCulture);
+                    era.AnonymousId = string.Empty;
+                    era.ConsentState = "denied";
+                }
+                return store._eras.Count != 0 && store.TryWriteLocked();
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
         private static bool SweepDirectoryFiles(string directory, IShardPilotKeyValueStore markerStore, Action<string> log,
             bool stampSuppressionFloor = true)
         {
@@ -724,7 +759,10 @@ namespace ShardPilot
                         // suppression, never to a thrown sweep.
                         if (stampSuppressionFloor)
                             ShardPilotAeiCursor.RecordSuppressionFloorForScopeHash(markerStore, pair.Key, nowUnixMs);
-                        if (!WipeFile(pair.Value, markerStore, WipeOwedMarkerKeyPrefix + pair.Key, log))
+                        var marker = WipeOwedMarkerKeyPrefix + pair.Key;
+                        if (!stampSuppressionFloor && TryKeepAnonymousSummaries(pair.Value, markerStore, marker, log))
+                            continue;
+                        if (!WipeFile(pair.Value, markerStore, marker, log))
                         {
                             succeeded = false;
                         }
@@ -832,7 +870,7 @@ namespace ShardPilot
         // Load + retention
         // ------------------------------------------------------------------
 
-        private void LoadFromDisk()
+        private void LoadFromDisk(bool reconcile = true)
         {
             lock (_lock)
             {
@@ -885,7 +923,7 @@ namespace ShardPilot
 
                 var before = _eras.Count;
                 PruneLocked(DateTime.UtcNow);
-                if (_eras.Count != parsedCount || _eras.Count != before)
+                if (reconcile && (_eras.Count != parsedCount || _eras.Count != before))
                 {
                     // Reconcile once when damage drops or retention pruned
                     // anything; a failed reconcile only leaves extra lines
@@ -1004,7 +1042,8 @@ namespace ShardPilot
                 AppVersion = GetString(parsed, "app_version"),
                 BuildId = GetString(parsed, "build_id"),
                 ConsentState = NormalizeConsent(GetString(parsed, "consent")),
-                CrashEnabled = GetBool(parsed, "crash_enabled")
+                CrashEnabled = GetBool(parsed, "crash_enabled"),
+                ExitSummary = GetBool(parsed, "exit_summary")
             };
         }
 
@@ -1067,6 +1106,7 @@ namespace ShardPilot
             ShardPilotJson.AppendQuoted(builder, NormalizeConsent(era.ConsentState));
             builder.Append(",\"crash_enabled\":");
             builder.Append(era.CrashEnabled ? "true" : "false");
+            if (era.ExitSummary) builder.Append(",\"exit_summary\":true");
             builder.Append('}');
             return builder.ToString();
         }

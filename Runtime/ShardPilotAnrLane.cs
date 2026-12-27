@@ -8,7 +8,7 @@ namespace ShardPilot
     /// from the crash hooks at SDK init: the per-process ERA SNAPSHOT
     /// persist, the next-launch ApplicationExitInfo pass, and the opt-in
     /// main-thread stall watchdog. Every piece is individually flag-gated
-    /// in static config (both flags default OFF — the lane ships dark),
+    /// in static config (all flags default OFF — the lane ships dark),
     /// Android-only, and fail-safe: nothing here may throw into
     /// <c>ShardPilotCrashHooks.Install</c>.
     /// </summary>
@@ -58,7 +58,7 @@ namespace ShardPilot
 
                 var config = client.CrashPlaneConfig;
                 if (config == null ||
-                    (!config.AnrExitInfoEnabled && !config.NativeCrashExitInfoEnabled && !config.HangWatchdogEnabled))
+                    (!config.ReadsExitHistory && !config.HangWatchdogEnabled))
                 {
                     // All flags dark — ZERO behavior: no store touch, no
                     // JNI, no era snapshot, no ticker.
@@ -85,11 +85,15 @@ namespace ShardPilot
 
                 string disabledReason;
                 var crashPlaneOpen = client.IsCrashReportingEnabled(out disabledReason);
+#if UNITY_ANDROID
+                if (crashPlaneOpen && config.AndroidExitSummaryEnabled && SourceOverrideForTesting == null)
+                    ShardPilotAndroidAeiSource.Mark(ShardPilotCrashSpool.ScopeHashFor(config));
+#endif
 
                 // The AEI sweep is SHARED by the ANR and native-crash lanes
                 // (one cursor, one era store, one pass); each REASON still
                 // reports only under its own flag inside the reporter.
-                if (config.AnrExitInfoEnabled || config.NativeCrashExitInfoEnabled)
+                if (config.ReadsExitHistory)
                 {
                     ShardPilotAnrEraStore eraStore = null;
                     if (crashPlaneOpen && config.SpoolEnabled)
@@ -125,7 +129,9 @@ namespace ShardPilot
                             {
                                 EraId = eraId,
                                 StartedAtMs = nowUnixMs,
-                                AnonymousId = eraActor,
+                                AnonymousId = config.AndroidExitSummaryEnabled && !config.NativeCrashExitInfoEnabled
+                                    ? string.Empty : eraActor,
+                                ExitSummary = config.AndroidExitSummaryEnabled,
                                 // THIS launch's build, frozen into the era
                                 // snapshot: a next-launch AEI report for an
                                 // exit in this era must carry the build

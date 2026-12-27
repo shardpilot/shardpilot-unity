@@ -192,7 +192,7 @@ namespace ShardPilot
                     catch (ShardPilotConfigException) { return ShardPilotClient.StartupFailure("startup_invalid_config"); }
                     if (decision == ShardPilotConsentDecision.DeniedForcedMinor &&
                         (crashEnabled || !string.IsNullOrEmpty(config.CrashKey) || config.CrashHooksEnabled ||
-                         config.NativeCrashExitInfoEnabled || config.AnrExitInfoEnabled || config.HangWatchdogEnabled))
+                         config.ReadsExitHistory || config.HangWatchdogEnabled))
                         return ShardPilotClient.StartupFailure("startup_minor_crash_config");
                     if (crashEnabled && string.IsNullOrEmpty(config.CrashKey))
                         return ShardPilotClient.StartupFailure("startup_crash_not_configured");

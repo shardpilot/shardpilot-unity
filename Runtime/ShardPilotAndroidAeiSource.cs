@@ -15,6 +15,19 @@ namespace ShardPilot
             public void Dispose() { _history.Dispose(); }
         }
 
+        internal static void Mark(string scope)
+        {
+            try
+            {
+                using var player = new AndroidJavaClass("com.unity3d.player.UnityPlayer");
+                using var activity = player.GetStatic<AndroidJavaObject>("currentActivity");
+                using var manager = activity.Call<AndroidJavaObject>("getSystemService", "activity");
+                using var api = new AndroidJavaClass("com.shardpilot.unity.ShardPilotExitHistory");
+                api.CallStatic<bool>("mark", manager, scope);
+            }
+            catch (Exception) { } // Android may throttle updates. An unmarked process is ineligible.
+        }
+
         public List<ShardPilotAeiExitRecord> ReadExitRecords()
         {
             AndroidJavaObject history = null;
@@ -50,6 +63,7 @@ namespace ShardPilot
                 Reason = checked((int)ids[offset + 1]),
                 Pid = checked((int)ids[offset + 2]),
                 DefiningUid = checked((int)ids[offset + 3]),
+                SummaryAllowed = scope => history.Call<bool>("marked", index, scope),
                 DescriptionReader = () => history.Call<string>("description", index),
                 TraceTextReader = limit => history.Call<string>("trace", index, limit)
             };

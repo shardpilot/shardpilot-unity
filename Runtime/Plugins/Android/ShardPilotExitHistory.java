@@ -33,6 +33,22 @@ public final class ShardPilotExitHistory {
         }
     }
 
+    // Reserved by explicit host opt-in. Only a fixed prefix and the SDK
+    // configuration scope go into Android's per-process slot.
+    private static byte[] marker(String scope) {
+        return ("sp-exit-v1:" + scope).getBytes(StandardCharsets.US_ASCII);
+    }
+
+    public static boolean mark(ActivityManager manager, String scope) {
+        if (Build.VERSION.SDK_INT < 30) return false;
+        manager.setProcessStateSummary(marker(scope));
+        return true;
+    }
+
+    public boolean marked(int index, String scope) {
+        return java.util.Arrays.equals(marker(scope), rows.get(index).getProcessStateSummary());
+    }
+
     public long[] identities() {
         long[] ids = new long[rows.size() * 4];
         int offset = 0;

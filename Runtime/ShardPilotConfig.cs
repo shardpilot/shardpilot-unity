@@ -468,6 +468,17 @@ namespace ShardPilot
         public bool AnrExitInfoEnabled { get; set; }
 
         /// <summary>
+        /// Android 11+: on restart, report system ANR and Java crash exits
+        /// without descriptions, traces, breadcrumbs or player identity.
+        /// Requires crash reporting and crash hooks on both launches. Reserves
+        /// Android's process state summary slot. Takes precedence over detailed
+        /// ANRs. Default off.
+        /// </summary>
+        public bool AndroidExitSummaryEnabled { get; set; }
+
+        internal bool ReadsExitHistory => AndroidExitSummaryEnabled || AnrExitInfoEnabled || NativeCrashExitInfoEnabled;
+
+        /// <summary>
         /// Enables the Android native-crash next-launch lane:
         /// the same <c>ApplicationExitInfo</c>
         /// sweep the ANR lane runs additionally selects

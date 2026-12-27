@@ -10,8 +10,7 @@ namespace ShardPilot
     /// and applies only after enumeration — see the no-skip rule on
     /// <see cref="MaxExitRecordsPerPass"/>), applies the persisted
     /// high-water cursor, maps reasons through the additive policy
-    /// (REASON_ANR behind the ANR flag; REASON_CRASH_NATIVE behind the
-    /// native-crash flag), attributes each report from
+    /// for Java, ANR and native process deaths, attributes each report from
     /// the MATCHING era snapshot, and ships through the client's existing
     /// crash capture. The write-ahead spool, opt-out, forced-minor gate, and
     /// consent read-failure hold all apply. Ordinary denial permits eligible
@@ -75,9 +74,9 @@ namespace ShardPilot
             try
             {
                 if (client == null || config == null || store == null ||
-                    (!config.AnrExitInfoEnabled && !config.NativeCrashExitInfoEnabled))
+                    !config.ReadsExitHistory)
                 {
-                    // Neither AEI lane is armed: zero behavior — no read, no
+                    // No exit lane is armed: zero behavior — no read, no
                     // cursor write. Each REASON still reports only under its
                     // own flag (the mapping below); this gate is about
                     // whether the shared sweep runs at all.
@@ -357,6 +356,39 @@ namespace ShardPilot
                         // never a raw byte, never a truncated proto.
                         crashEvent = BuildNativeCrashDegradedEvent(
                             record, era, tombstone != null && tombstone.OverCap);
+                    }
+                    else if (record.SummaryAllowed != null &&
+                             record.SummaryAllowed(ShardPilotCrashSpool.ScopeHashFor(config)))
+                    {
+                        // The OS marker belongs to this process. A live analytics denial
+                        // can erase its build snapshot without revoking crash reporting.
+                        if (!config.AndroidExitSummaryEnabled)
+                        {
+                            ledger.SettleWithoutReport(record);
+                            continue;
+                        }
+
+                        // The OS reason identifies neither the Java thread nor the exception class.
+                        // Never open a description or trace: even a Java exit can carry an older ANR trace.
+                        crashEvent = new ShardPilotCrashEvent
+                        {
+                            CrashType = record.Reason == ShardPilotAeiReasons.ReasonAnr ? "ANR" : "JavaCrash",
+                            Kind = kind,
+                            Fatal = true,
+                            OccurredAtUtc = ShardPilotAnrEraStore.FromUnixMs(record.TimestampMs),
+                            AeiRecordKey = ShardPilotAnrIds.AeiRecordKeyFor(
+                                record.TimestampMs, record.Reason, record.Pid, record.DefiningUid),
+                            UseEraAttribution = true,
+                            OmitBreadcrumbs = true,
+                            AppVersion = era != null && era.ExitSummary ? era.AppVersion : string.Empty,
+                            BuildId = era != null && era.ExitSummary ? era.BuildId : string.Empty
+                        };
+                    }
+                    else if (config.AndroidExitSummaryEnabled || (era != null && era.ExitSummary))
+                    {
+                        // An earlier open interval cannot opt a later process in.
+                        ledger.SettleWithoutReport(record);
+                        continue;
                     }
                     else
                     {

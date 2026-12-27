@@ -27,6 +27,7 @@ namespace ShardPilot
 
         /// <summary>ApplicationExitInfo.getDefiningUid().</summary>
         public int DefiningUid;
+        public Func<string, bool> SummaryAllowed;
 
         /// <summary>
         /// Lazy access to <c>ApplicationExitInfo.getDescription()</c> — the
@@ -119,10 +120,9 @@ namespace ShardPilot
 
     /// <summary>
     /// The reason policy: which <c>ApplicationExitInfo</c> reasons this SDK
-    /// build reports, and as what event kind — each reason under its OWN
-    /// static-config flag (the per-feature flag
-    /// discipline): <c>REASON_ANR</c> → kind <c>anr</c> behind
-    /// <see cref="ShardPilotConfig.AnrExitInfoEnabled"/>, and
+    /// build reports. Summary mode maps REASON_CRASH to the base crash
+    /// kind and REASON_ANR to anr. Detailed ANRs have their own opt-in.
+    /// Native crash capture is independent:
     /// <c>REASON_CRASH_NATIVE</c> → the base <c>crash</c> kind behind
     /// <see cref="ShardPilotConfig.NativeCrashExitInfoEnabled"/> (the tombstone
     /// lane; no new kind flag server-side, native crash is
@@ -134,6 +134,9 @@ namespace ShardPilot
     /// </summary>
     internal static class ShardPilotAeiReasons
     {
+        /// <summary>android.app.ApplicationExitInfo.REASON_CRASH.</summary>
+        public const int ReasonCrash = 4;
+
         /// <summary>android.app.ApplicationExitInfo.REASON_CRASH_NATIVE.</summary>
         public const int ReasonCrashNative = 5;
 
@@ -147,13 +150,14 @@ namespace ShardPilot
         /// </summary>
         public static bool TryMapReasonToKind(int reason, ShardPilotConfig config, out string kind)
         {
-            if (reason == ReasonAnr && config != null && config.AnrExitInfoEnabled)
+            if (reason == ReasonAnr && config != null && (config.AnrExitInfoEnabled || config.AndroidExitSummaryEnabled))
             {
                 kind = ShardPilotAnrIds.AnrKind;
                 return true;
             }
 
-            if (reason == ReasonCrashNative && config != null && config.NativeCrashExitInfoEnabled)
+            if (config != null && ((reason == ReasonCrashNative && config.NativeCrashExitInfoEnabled) ||
+                (reason == ReasonCrash && config.AndroidExitSummaryEnabled)))
             {
                 kind = ShardPilotAnrIds.CrashKind;
                 return true;
