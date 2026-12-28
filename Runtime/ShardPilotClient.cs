@@ -2078,6 +2078,7 @@ namespace ShardPilot
             // batch/consent endpoints, on the crash base URL with the
             // crash:write key. The crash URL never falls back to the ingest URL.
             _crashEndpoint = _config.CrashUrl.TrimEnd('/') + "/api/v1/crashes/ingest";
+            LoadCrashReadiness();
             // The tombstone lane's multipart sibling,
             // same crash base + crash:write Bearer.
             _tombstoneEndpoint = _config.CrashUrl.TrimEnd('/') + ShardPilotTombstoneUpload.IngestPath;
@@ -3193,6 +3194,7 @@ namespace ShardPilot
                 }
             }
 
+            if (accepted) CheckCrashReadiness();
             return accepted;
         }
 
@@ -3561,6 +3563,7 @@ namespace ShardPilot
         {
             RefreshLifecycleTransitionsLocked();
             StampLifecycleTransitionsLocked(ev, _lifecycleTransitions, _lifecycleRun);
+            StampCrashReadinessLocked(ev);
         }
 
         /// <summary>
@@ -6495,6 +6498,7 @@ namespace ShardPilot
                             try
                             {
                                 var result = ClassifyCrashResponse(response);
+                                if (!result.Retryable) settleHome.ObserveCrashReadiness(response, settleCrashEpoch);
                                 if (result.Success)
                                 {
                                     _stats.RecordCrashSent();
@@ -6738,6 +6742,7 @@ namespace ShardPilot
                             // typed 503 stackwalk_worker_disabled) are
                             // retryable.
                             var result = ClassifyCrashResponse(response);
+                            if (!result.Retryable) ObserveCrashReadiness(response, capturedCrashEpoch);
                             if (result.Success)
                             {
                                 _stats.RecordCrashSent();
@@ -7963,8 +7968,10 @@ namespace ShardPilot
                 // suppresses storage for a denied subject), the same residual
                 // window the analytics publish path documents.
                 bool withholdContext;
+                long dispatchEpoch;
                 lock (_gate)
                 {
+                    dispatchEpoch = _crashDisableEpoch;
                     if (_closed || epoch != _consentDenialEpoch || !CrashCollectionAllowedLocked)
                     {
                         // A denial already wiped the spool; a close already ran
@@ -7996,6 +8003,7 @@ namespace ShardPilot
                         try
                         {
                             var result = ClassifyCrashResponse(response);
+                            if (!result.Retryable) ObserveCrashReadiness(response, dispatchEpoch);
                             if (result.Success)
                             {
                                 _stats.RecordCrashSent();
