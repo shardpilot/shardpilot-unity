@@ -73,7 +73,18 @@ namespace ShardPilot.Editor
             var temporary = path + "." + Guid.NewGuid().ToString("N");
             try
             {
-                plist.Save(temporary, SaveOptions.DisableFormatting);
+                // A parsed external DTD can carry an empty subset. Writing it
+                // as [] breaks Apple's plist reader. Xcode tools also need
+                // the XML declaration at byte zero.
+                var type = plist.DocumentType;
+                if (type?.InternalSubset == string.Empty) type.InternalSubset = null;
+                var output = new XmlWriterSettings
+                {
+                    Encoding = new System.Text.UTF8Encoding(false),
+                    NewLineHandling = NewLineHandling.Entitize
+                };
+                using (var writer = XmlWriter.Create(temporary, output))
+                    plist.Save(writer);
                 File.Replace(temporary, path, null);
             }
             finally { File.Delete(temporary); }

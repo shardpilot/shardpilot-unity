@@ -24,6 +24,7 @@ requests and their uncompressed retries; request-specific headers cannot replace
 - An owner-scoped reclaim epoch fences stale revision-one captures, preventing a retired withdrawal from becoming a fresh destructive operation after its history is removed. Weak capture metadata follows live canonical frames. A staged initial append that never attempts Write releases its capture; an attempted write requires proof of zero bytes. Ordinary replay retains the epoch, while completing prepared reclamation advances it. Fresh post-reclaim admissions remain possible.
 - Experiment cache fences, emissions, progress, mint fallback and lifecycle matching share the journal owner's confirmed namespace, separately from conservative condemnation. Regressions pair independent case-distinct directories with canonical and confirmed-alias controls. Permitted initialized consumers establish the ordinary cache root before binding; closed gates and flag-off consumers create no directory or journal. Assignment clear serializes its availability check, deletion and corrupt-marker cleanup with sibling publication.
 - When both lifecycle identities remain unbound, a matching configured namespace and tenant scope can revoke the enabled predecessor without I/O or directory creation. This pre-binding match grants no cache or projection authority; independent directories and tenants remain independent.
+- `0.27.4-alpha` fixes the iOS property list written by the optional Apple postback build step. Export a fresh iOS project after updating.
 - `0.27.3-alpha` allows requesting Apple postback copies while conversion updates stay off for another measurement SDK, clears pending spool writes when undoing a close-raced overflow, and updates public guides to **Settings → Events → DebugView**.
 - `0.27.2-alpha` adds [session reporting status](#session-reporting-status) for crash delivery.
 - The public API is unstable before v1.
@@ -48,16 +49,16 @@ Add the package as a UPM git dependency in your project's Packages/manifest.json
 ```json
 {
   "dependencies": {
-    "com.shardpilot.unity": "https://github.com/shardpilot/shardpilot-unity.git#v0.27.3-alpha"
+    "com.shardpilot.unity": "https://github.com/shardpilot/shardpilot-unity.git#v0.27.4-alpha"
   }
 }
 ```
 
-The snippet targets `v0.27.3-alpha`. Requires Unity `2022.3` or later.
+The snippet targets `v0.27.4-alpha`. Requires Unity `2022.3` or later.
 
 ## Quick start
 
-This quickstart uses the `0.27.3-alpha` scope API: `WorkspaceKey`,
+This quickstart uses the `0.27.4-alpha` scope API: `WorkspaceKey`,
 `AppKey` and `EnvironmentKey`. The earlier `v0.11.0-alpha` tag uses `*Id`
 settings; current source has no aliases for those retired property names.
 
@@ -1077,7 +1078,7 @@ In current source, a positive `Retry-After` on `429` or `5xx` also opens an in-m
 ## Experiments (dark by default)
 
 **Explicit application availability:** this flow was introduced in `0.11.0-alpha`;
-the examples below use the `0.27.3-alpha` scope API. Install its tag after
+the examples below use the `0.27.4-alpha` scope API. Install its tag after
 publication, or use UPM's local-package flow for the candidate. Before enabling it
 against a deployment, the owner must verify the assignment and application
 routes, publishable-key permission, and sealed-fact ingest support.
