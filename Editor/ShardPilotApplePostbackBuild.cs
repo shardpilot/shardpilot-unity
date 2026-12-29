@@ -25,7 +25,7 @@ namespace ShardPilot.Editor
             if (report.summary.platform != BuildTarget.iOS) return;
             var config = CreateConfig();
             var path = Path.Combine(report.summary.outputPath, "Info.plist");
-            if (config == null || !config.AppleAttributionEnabled || !config.AppleConversionUpdatesEnabled)
+            if (config == null || !config.AppleAttributionEnabled)
             {
                 // Never delete another writer's keys. Refuse an unchanged reuse of our own export.
                 if (File.Exists(path) && File.ReadAllText(path).Contains("<!--" + Marker + "-->"))

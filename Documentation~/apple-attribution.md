@@ -1,21 +1,22 @@
 # Apple attribution preview
 
-Both settings default to false. Keep them off in shipped games. This preview
+Both settings default to false. This preview
 can capture a token in memory and submit a conversion update to iOS. Token
 exchange, campaign reporting and receipt of Apple postback copies are separate
 server features. An optional Editor build step configures postback copies.
 
 ## Choose one writer
 
-If a mobile measurement partner owns attribution and conversion updates for
-your app, leave both settings off. When your app owns these updates, make
+If a mobile measurement partner updates conversion values, leave
+`AppleConversionUpdatesEnabled` off. You can still request postback copies.
+When your app owns these updates, make
 sure no other SDK or game code submits them. Use a development build with
 one agreed mapping of player actions to values. Never encode a player or
 device identifier in a conversion value.
 
 ## Request postback copies in an iOS export
 
-The `0.27.1-alpha` package includes the `ShardPilotApplePostbackBuild` processor.
+Use the optional `ShardPilotApplePostbackBuild` processor to request copies.
 Installing the package alone leaves the app's property list unchanged.
 Before distributing a build, confirm that the receiver accepts both kinds
 of winning postback. Copies missed by a shipped build cannot be requested by
@@ -23,9 +24,9 @@ changing a runtime setting later.
 
 In the game's `Editor` folder, add one concrete build processor. If your
 project uses assembly definitions, reference `ShardPilot.Editor` and
-`ShardPilot.Runtime` from the Editor assembly. This example is for a test
-build that owns conversion updates. Supply the same two settings from
-your build configuration that you use in the player.
+`ShardPilot.Runtime` from the Editor assembly. This example requests copies
+while another SDK updates conversion values. Keep conversion updates off
+in the player configuration too.
 
 ```csharp
 using ShardPilot;
@@ -36,13 +37,14 @@ public sealed class GameApplePostbacks : ShardPilotApplePostbackBuild
     protected override ShardPilotConfig CreateConfig() => new ShardPilotConfig
     {
         AppleAttributionEnabled = true,
-        AppleConversionUpdatesEnabled = true
+        AppleConversionUpdatesEnabled = false
     };
 }
 ```
 
 Unity calls the processor after exporting iOS. It writes these root strings
-in the app’s generated property list (Info.plist) only when both settings are on.
+in the app’s generated property list (Info.plist) when `AppleAttributionEnabled`
+is on. Changing the conversion writer leaves the copy destination unchanged.
 
 | Apple framework | Key | Default value |
 | --- | --- | --- |

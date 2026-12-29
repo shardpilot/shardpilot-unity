@@ -9,7 +9,7 @@ Requires Unity `2022.3` or later. Add the package to your project's Packages/man
 ```json
 {
   "dependencies": {
-    "com.shardpilot.unity": "https://github.com/shardpilot/shardpilot-unity.git#v0.27.2-alpha"
+    "com.shardpilot.unity": "https://github.com/shardpilot/shardpilot-unity.git#v0.27.3-alpha"
   }
 }
 ```
@@ -91,11 +91,11 @@ public sealed class ShardPilotQuickstart : MonoBehaviour
 
 For a quick local check in the Unity Editor or a development build, change `AnswerWhileTesting` to `true` and press Play. The SDK remembers that choice, so use a test installation and restore `null` afterward. Release builds ignore the test toggle. In your game, connect your consent dialog's allow and decline buttons to `OnAnalyticsConsentChanged(bool granted)`.
 
-Only an accepted grant starts a session. The SDK emits `app.session_started` and sends the first admitted event without waiting for the regular flush interval.
+Only an accepted grant starts a session. The SDK emits `app.session_started` and sends the first admitted event without waiting for the regular flush interval. In some places a game may start without asking the player's age: see [Start without the age question](Documentation~/sdk-reference.md#start-without-the-age-question).
 
 ## See the event
 
-Open **Data → DebugView** in the same app and environment and look for `app.session_started`. Keep Play mode running briefly so the consent receipt and first batch finish sending.
+Open **Settings → Events → DebugView** in the same app and environment and look for `app.session_started`. Keep Play mode running briefly so the consent receipt and first batch finish sending.
 
 ## If nothing arrives
 
@@ -106,7 +106,7 @@ Open **Data → DebugView** in the same app and environment and look for `app.se
 
 ## Reference
 
-- [Full SDK reference](Documentation~/sdk-reference.md) — configuration, wire contract, consent, offline spools, crash capture, Remote Config, Promotions, and compatibility
-- [iOS privacy manifest](Documentation~/ios-privacy.md) · [Pause delivery](Documentation~/pause-delivery.md) · [Play install attribution](Documentation~/play-install-attribution.md) · [Apple attribution](Documentation~/apple-attribution.md)
-- [AI-assisted integration skill](.claude/skills/shardpilot-unity-integration/SKILL.md)
+- [Full SDK reference](Documentation~/sdk-reference.md) — configuration, wire contract, consent, core helpers (`ScreenView`, `FeatureUsed`, `StartTutorial`), optional `ShardPilot.Unity.Gameplay` assembly, offline spools, crash capture, Remote Config, Promotions, and compatibility
+- [iOS privacy manifest](Documentation~/ios-privacy.md) · [Pause delivery](Documentation~/pause-delivery.md) · [Android exit history](Documentation~/android-exit-history.md) · [Play install attribution](Documentation~/play-install-attribution.md) · [Apple attribution](Documentation~/apple-attribution.md)
+- [Connect a game with an AI coding tool](.claude/skills/connect-a-game/SKILL.md) · [AI-assisted integration skill](.claude/skills/shardpilot-unity-integration/SKILL.md)
 - [Release notes](CHANGELOG.md) · [Security](SECURITY.md) · [License](LICENSE)

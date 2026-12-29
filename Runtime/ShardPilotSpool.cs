@@ -1893,6 +1893,7 @@ namespace ShardPilot
                     if (TryWriteLocked(working))
                     {
                         CommitLocked(working);
+                        ClearRewriteDebtLocked();
                         return true;
                     }
 
