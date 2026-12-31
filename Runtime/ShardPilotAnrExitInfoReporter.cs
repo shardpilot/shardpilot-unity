@@ -379,6 +379,7 @@ namespace ShardPilot
                             AeiRecordKey = ShardPilotAnrIds.AeiRecordKeyFor(
                                 record.TimestampMs, record.Reason, record.Pid, record.DefiningUid),
                             UseEraAttribution = true,
+                            EraIdentityWithheld = era?.IdentityWithheld == true,
                             OmitBreadcrumbs = true,
                             AppVersion = era != null && era.ExitSummary ? era.AppVersion : string.Empty,
                             BuildId = era != null && era.ExitSummary ? era.BuildId : string.Empty
@@ -1130,6 +1131,7 @@ namespace ShardPilot
                     record.TimestampMs, record.Reason, record.Pid, record.DefiningUid),
                 RawText = degraded ? string.Empty : trace,
                 UseEraAttribution = true,
+                EraIdentityWithheld = era?.IdentityWithheld == true,
                 EraAnonymousId = era != null && era.ConsentState == "granted" ? era.AnonymousId : string.Empty,
                 // The CRASHED process's build, from the attributing era's
                 // snapshot — the exit predates this launch, so the current
@@ -1284,6 +1286,7 @@ namespace ShardPilot
                     record.TimestampMs, record.Reason, record.Pid, record.DefiningUid),
                 RawText = string.Empty,
                 UseEraAttribution = true,
+                EraIdentityWithheld = era?.IdentityWithheld == true,
                 EraAnonymousId = era != null && era.ConsentState == "granted" ? era.AnonymousId : string.Empty,
                 // The CRASHED process's build, from the attributing era's
                 // snapshot — empty (no era / pre-upgrade line) ships as

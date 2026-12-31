@@ -123,26 +123,38 @@ namespace ShardPilot
                         eraStore = ShardPilotAnrEraStore.TryCreate(config, store, log);
                         if (eraStore != null)
                         {
-                            ShardPilotConsentState eraConsent;
-                            var eraActor = client.SnapshotCrashEraActor(out eraConsent);
-                            eraStore.PersistEra(new ShardPilotAnrEraRecord
+                            void Record(ShardPilotAnrEraStore target, long startedAtMs)
                             {
-                                EraId = eraId,
-                                StartedAtMs = nowUnixMs,
-                                AnonymousId = config.AndroidExitSummaryEnabled && !config.NativeCrashExitInfoEnabled
-                                    ? string.Empty : eraActor,
-                                ExitSummary = config.AndroidExitSummaryEnabled,
-                                // THIS launch's build, frozen into the era
-                                // snapshot: a next-launch AEI report for an
-                                // exit in this era must carry the build
-                                // that CRASHED — after an app update the
-                                // reporting launch's config would attribute
-                                // the ANR to the wrong version.
-                                AppVersion = config.AppVersion,
-                                BuildId = config.AppBuild,
-                                ConsentState = ConsentStateName(eraConsent),
-                                CrashEnabled = true
-                            });
+                                ShardPilotConsentState eraConsent;
+                                var eraActor = client.SnapshotCrashEraActor(out eraConsent);
+                                target.PersistEra(new ShardPilotAnrEraRecord
+                                {
+                                    EraId = eraId,
+                                    StartedAtMs = startedAtMs,
+                                    AnonymousId = config.AndroidExitSummaryEnabled && !config.NativeCrashExitInfoEnabled
+                                        ? string.Empty : eraActor,
+                                    ExitSummary = config.AndroidExitSummaryEnabled,
+                                    // THIS launch's build, frozen into the era
+                                    // snapshot: a next-launch AEI report for an
+                                    // exit in this era must carry the build
+                                    // that CRASHED — after an app update the
+                                    // reporting launch's config would attribute
+                                    // the ANR to the wrong version.
+                                    AppVersion = config.AppVersion,
+                                    BuildId = config.AppBuild,
+                                    ConsentState = ConsentStateName(eraConsent),
+                                    CrashEnabled = true
+                                });
+                            }
+                            Record(eraStore, nowUnixMs);
+                            // A decision closes the previous interval. Reopen after any
+                            // withdrawal cleanup so a stale store cannot restore purged IDs.
+                            client.RefreshCrashEra = () =>
+                            {
+                                if (!client.IsCrashReportingEnabled(out _)) return;
+                                var current = ShardPilotAnrEraStore.TryCreate(config, store, log);
+                                if (current != null) Record(current, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+                            };
                         }
                     }
 

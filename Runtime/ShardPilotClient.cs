@@ -96,6 +96,8 @@ namespace ShardPilot
         // Last intake sequence handed out. Guarded by _gate.
         private long _intakeSequence;
         private long _firstDeliveryThrough;
+        private ShardPilotDeviceDetails? _deviceDetails;
+        internal Func<ShardPilotDeviceDetails> DeviceDetailsReaderForTesting;
 #if !UNITY_WEBGL || UNITY_EDITOR
         private long _backgroundDrainThrough = -1;
 #endif
@@ -3813,6 +3815,29 @@ namespace ShardPilot
             return accepted;
         }
 
+        private void StampDeviceDetailsLocked(ShardPilotEvent prepared)
+        {
+            if (!_config.DeviceDetailsEnabled) return;
+            if (!_deviceDetails.HasValue)
+            {
+                _deviceDetails = (DeviceDetailsReaderForTesting ?? ShardPilotDeviceDetails.CaptureFromUnity)();
+            }
+            var details = _deviceDetails.Value;
+            var hadName = !string.IsNullOrEmpty(prepared.OSName);
+            var hadVer = !string.IsNullOrEmpty(prepared.OSVersion);
+            var hadModel = !string.IsNullOrEmpty(prepared.DeviceModel);
+            if (!hadName && !string.IsNullOrEmpty(details.OSName)) prepared.OSName = details.OSName;
+            if (!hadVer && !string.IsNullOrEmpty(details.OSVersion)) prepared.OSVersion = details.OSVersion;
+            if (!hadModel && !string.IsNullOrEmpty(details.DeviceModel)) prepared.DeviceModel = details.DeviceModel;
+            if ((!hadName || !hadVer || !hadModel) &&
+                ShardPilotJson.EventExceedsSizeLimit(ShardPilotJson.SerializeEnvelope(_config, prepared), out _))
+            {
+                if (!hadName) prepared.OSName = null;
+                if (!hadVer) prepared.OSVersion = null;
+                if (!hadModel) prepared.DeviceModel = null;
+            }
+        }
+
         private bool AdmitEventSize(ShardPilotEvent ev, Action<string> refusal = null, bool retain = true,
             bool experiment = false)
         {
@@ -5166,7 +5191,11 @@ namespace ShardPilot
                 if (prepared.TimestampUtc < attached.Lifecycle.StartedAtUtc &&
                     ShardPilotPromotionsEvents.Managed(prepared.Name))
                     prepared.TimestampUtc = attached.Lifecycle.StartedAtUtc;
-                if (prepared.Name == "app.session_started") CarryLifecycleTransitionsLocked(prepared);
+                if (prepared.Name == "app.session_started")
+                {
+                    CarryLifecycleTransitionsLocked(prepared);
+                    StampDeviceDetailsLocked(prepared);
+                }
                 if (!AdmitEventSize(prepared, refusal)) return false;
                 ClaimReplacedSessionEndLocked(replacementEnd, prepared.TimestampUtc, null,
                     out var endRefused, refusal, preview: true);
@@ -6019,7 +6048,7 @@ namespace ShardPilot
                 capturedCrashEpoch = _crashDisableEpoch;
                 includeAnalyticsContext = _consentState == ShardPilotConsentState.Granted;
                 // Missing or uncertain evidence cannot explain an absent player.
-                identityWithheld = _consentState == ShardPilotConsentState.Denied &&
+                identityWithheld = !includeAnalyticsContext &&
                     !_consentConfiguredActorInvalid && !ConsentEvidenceUnjudgeableLocked();
             }
 
@@ -8299,6 +8328,8 @@ namespace ShardPilot
             get { return _config.AnonymousId; }
         }
 
+        internal Action RefreshCrashEra;
+
         internal string SnapshotCrashEraActor(out ShardPilotConsentState consent)
         {
             lock (_gate)
@@ -8661,11 +8692,13 @@ namespace ShardPilot
             ShardPilotConsentNotice? notice, out string error)
         {
             var warnings = new List<string>();
+            var previous = _consentState;
             var durable = SetConsentUnderDecisionGate(decision, notice, warnings, out error);
             var appliedWithWarning = error == "consent_persist_failed" ||
                                      error == "consent_outbox_persist_failed";
             if (durable || appliedWithWarning)
             {
+                if (previous != _consentState) RefreshCrashEra?.Invoke();
                 if (appliedWithWarning && !warnings.Contains(error)) warnings.Add(error);
                 lock (_gate)
                 {

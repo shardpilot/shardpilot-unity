@@ -166,6 +166,13 @@ namespace ShardPilot
         public bool CrashHooksEnabled { get; set; } = true;
 
         /// <summary>
+        /// Includes normalized OS name, OS version, and mobile hardware model on
+        /// admitted <c>app.session_started</c> events. Enabled by default; set to
+        /// false to disable reading and sending device details.
+        /// </summary>
+        public bool DeviceDetailsEnabled { get; set; } = true;
+
+        /// <summary>
         /// Opts into the experiment-assignment consumer.
         /// Default false — DARK: while off, zero experiment code
         /// paths execute (no subject-id mint, no assignment fetch, no

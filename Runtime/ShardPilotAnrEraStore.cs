@@ -71,6 +71,13 @@ namespace ShardPilot
         /// <summary>The crash plane's enabled state at era start (fail-closed: a read failure records false).</summary>
         public bool CrashEnabled;
         public bool ExitSummary;
+        internal bool OmittedBeforeCleanup;
+
+        // A retained summary is scrubbed on withdrawal. Its rewritten denial
+        // describes cleanup, not necessarily the choice at the time of exit.
+        internal bool IdentityWithheld => ConsentState == "unknown" ||
+            (ConsentState == "denied" && (OmittedBeforeCleanup ||
+                EraId == null || !EraId.StartsWith("summary-", StringComparison.Ordinal)));
 
         /// <summary>
         /// True when a record from this era must be SETTLED WITHOUT
@@ -690,6 +697,7 @@ namespace ShardPilot
                         store._eras.RemoveAt(i);
                         continue;
                     }
+                    era.OmittedBeforeCleanup = era.IdentityWithheld;
                     era.EraId = "summary-" + i.ToString(CultureInfo.InvariantCulture);
                     era.AnonymousId = string.Empty;
                     era.ConsentState = "denied";
@@ -1043,6 +1051,7 @@ namespace ShardPilot
                 BuildId = GetString(parsed, "build_id"),
                 ConsentState = NormalizeConsent(GetString(parsed, "consent")),
                 CrashEnabled = GetBool(parsed, "crash_enabled"),
+                OmittedBeforeCleanup = GetBool(parsed, "omitted_before_cleanup"),
                 ExitSummary = GetBool(parsed, "exit_summary")
             };
         }
@@ -1106,6 +1115,7 @@ namespace ShardPilot
             ShardPilotJson.AppendQuoted(builder, NormalizeConsent(era.ConsentState));
             builder.Append(",\"crash_enabled\":");
             builder.Append(era.CrashEnabled ? "true" : "false");
+            if (era.OmittedBeforeCleanup) builder.Append(",\"omitted_before_cleanup\":true");
             if (era.ExitSummary) builder.Append(",\"exit_summary\":true");
             builder.Append('}');
             return builder.ToString();

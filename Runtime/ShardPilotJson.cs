@@ -458,11 +458,7 @@ namespace ShardPilot
                 writer.EndArray();
             }
 
-            if (!includeAnalyticsContext && identityWithheld && !crash.UseEraAttribution)
-            {
-                writer.Property("identity_withheld", "no_analytics_consent");
-            }
-            WriteCrashIdentity(writer, config, crash, includeAnalyticsContext);
+            WriteCrashIdentity(writer, config, crash, includeAnalyticsContext, identityWithheld);
 
             // Additive fields, all omitted when empty so every
             // pre-ANR crash body stays byte-identical: the event kind
@@ -561,8 +557,13 @@ namespace ShardPilot
         }
 
         private static void WriteCrashIdentity(JsonWriter writer, ShardPilotConfig config,
-            ShardPilotCrashEvent crash, bool includeAnalyticsContext)
+            ShardPilotCrashEvent crash, bool includeAnalyticsContext, bool withheld = false)
         {
+            if (crash.UseEraAttribution ? crash.EraIdentityWithheld : !includeAnalyticsContext && withheld)
+            {
+                writer.Property("identity_withheld", "no_analytics_consent");
+                return;
+            }
             if (!includeAnalyticsContext) return;
             // Previous-process reports use only captured attribution, never
             // the reporting launch's actor or session.

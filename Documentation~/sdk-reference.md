@@ -40,6 +40,7 @@ requests and their uncompressed retries; request-specific headers cannot replace
 - Persists undeliverable grant-admitted events to a durable on-disk spool and re-sends them on the next launch, de-duplicated by the ingest service via the stable `event_id` — see [Offline durability](#offline-durability).
 - Captures sanitized crashes from Unity log exceptions and unhandled CLR exceptions and ships them to a dedicated crash ingest endpoint (`POST {CrashUrl}/api/v1/crashes/ingest`), separate from analytics events, as a crash report JSON body stamped with the component `component` slug; fatal crashes are never sampled away. Every report is persisted to a durable crash spool at capture time and re-sent on the next launch until the crash ingest service acknowledges it — see [Crash capture](#crash-capture).
 - Gates analytics **consent-first**: ordinary analytics requires an explicit `SetConsent(true)` or a current non-objection declaration; the persisted tri-state decision posts a receipt to `POST {IngestUrl}/v1/consent` through a durable outbox (retried until acknowledged, delivered in decision order **per actor** — dispatch skips receipts parked for an actor this session cannot vouch for, so a newer receipt for the current actor can land before an older parked one; see [Authentication](#authentication-dual-mode)). Crash reporting is an independent legitimate-interest plane — on by default, persisted opt-out via `SetCrashReportingEnabled(false)`.
+- Sends normalized `os_name`, `os_version`, and mobile `device_model` once per admitted session on `app.session_started` by default; set `DeviceDetailsEnabled = false` on `ShardPilotConfig` to switch reading and sending device details off.
 - Fetches remote config from the remote-config endpoint with an on-disk ETag cache that serves stale snapshots on `304`/transient failure, fails closed on `401`/`403`, and fails permanently (no stale serving) on other unexpected statuses.
 
 ## Installation
@@ -49,16 +50,16 @@ Add the package as a UPM git dependency in your project's Packages/manifest.json
 ```json
 {
   "dependencies": {
-    "com.shardpilot.unity": "https://github.com/shardpilot/shardpilot-unity.git#v0.27.4-alpha"
+    "com.shardpilot.unity": "https://github.com/shardpilot/shardpilot-unity.git#v0.27.5-alpha"
   }
 }
 ```
 
-The snippet targets `v0.27.4-alpha`. Requires Unity `2022.3` or later.
+The snippet targets `v0.27.5-alpha`. Requires Unity `2022.3` or later.
 
 ## Quick start
 
-This quickstart uses the `0.27.4-alpha` scope API: `WorkspaceKey`,
+This quickstart uses the `0.27.5-alpha` scope API: `WorkspaceKey`,
 `AppKey` and `EnvironmentKey`. The earlier `v0.11.0-alpha` tag uses `*Id`
 settings; current source has no aliases for those retired property names.
 
@@ -755,11 +756,13 @@ retry/idempotency behavior are unchanged. This wire change is included in `v0.12
 
 - **Optional notice provenance:** both `ShardPilotSdk` and `ShardPilotClient` accept `SetConsent(bool analyticsGranted, ShardPilotConsentNotice? notice = null)` and `SetConsent(ShardPilotConsentDecision decision, ShardPilotConsentNotice? notice = null)`. Supply `new ShardPilotConsentNotice { NoticeVersion = "dialog-v2", NoticeLocale = "en-US", PolicyVersion = "privacy-v3" }` to record the identifiers shown for that decision. Omission keeps the existing behavior; a supplied empty struct is malformed. Version identifiers accept 1–64 ASCII characters from `A-Z`, `a-z`, `0-9`, `.`, `_`, `+`, `/`, `-`. Locale accepts 2–35 ASCII bytes of BCP 47 syntax, with duplicate variants and extension singletons refused; registry validity belongs to the server. A valid tuple is copied before return and retained unchanged in direct, propagated and late-scope receipts, retries and restart completion. The receipt sends all three top-level `notice_version`, `notice_locale`, `policy_version` fields or none; notice text is never accepted. A malformed grant fails with `Error = "consent_notice_invalid"` before applying or minting a receipt. A malformed ordinary or forced-minor denial still applies, omits the whole tuple and adds `consent_notice_invalid` to `Warnings`. Every simultaneous purge, state-persist, outbox-persist and actor warning remains in that collection. The forced-minor ordinary-denial no-op preserves its original receipt and tuple; notice cannot reverse an age restriction.
 
-- **Crash identity.** For a current crash with a confirmed analytics denial,
-  the SDK omits the player and session IDs and sends
-  `"identity_withheld":"no_analytics_consent"`. An unknown choice or a report
-  from an earlier launch carries no such reason. This field never changes
-  whether a crash may be collected.
+- **Crash identity.** Before an analytics choice or after a denial, an
+  eligible report sends `"identity_withheld":"no_analytics_consent"` without
+  actor or session IDs. Granted reports can carry the current installation.
+  A previous Android exit uses its own recorded decision, never the new
+  launch's identity. Without a snapshot, both the identity and reason stay
+  absent. Minimal exit summaries remain identifier-free. These fields do
+  not enable crash collection.
 
 - **Crash-reporting opt-out (`SetCrashReportingEnabled(bool)` / `IsCrashReportingEnabled(out string reason)`):** the crash plane's own persisted setting (PlayerPrefs key `shardpilot.crash.enabled`), INDEPENDENT of analytics consent. Crash diagnostics run on a legitimate-interest basis — ON by default with no first-run decision. Disabling stops **collection as well as sending**: captures refuse before any report is prepared or persisted (`LastError = crash_disabled`), breadcrumbs are neither recorded nor retained (disabling clears the ring), and the pending backlog stops re-sending. The setting fails **closed**: an unreadable or malformed (non-boolean) persisted value disables the plane (`settings_read_failed`) instead of silently defaulting to sending; an absent record is the default (enabled), and an unreadable analytics-**consent** record also fails the crash plane closed (it may have carried a denial, whose crash-spool wipe is then applied) — that hold outranks a later `SetCrashReportingEnabled(true)` and lifts only on the next explicit `SetConsent` decision. The decision is process-wide immediately: it propagates to every live client (the persisted key is global; consent grants propagate the same way), and a disable synchronizes with any in-flight dispatch handoff before returning. A failed persist returns `false` (`LastError = crash_persist_failed`) while the in-memory decision still applies for the session — and a failed ENABLE is never readable by a later construction, which therefore stays fail-closed. Call from the Unity main thread.
 
@@ -1078,7 +1081,7 @@ In current source, a positive `Retry-After` on `429` or `5xx` also opens an in-m
 ## Experiments (dark by default)
 
 **Explicit application availability:** this flow was introduced in `0.11.0-alpha`;
-the examples below use the `0.27.4-alpha` scope API. Install its tag after
+the examples below use the `0.27.5-alpha` scope API. Install its tag after
 publication, or use UPM's local-package flow for the candidate. Before enabling it
 against a deployment, the owner must verify the assignment and application
 routes, publishable-key permission, and sealed-fact ingest support.

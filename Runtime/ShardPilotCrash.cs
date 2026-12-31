@@ -224,6 +224,7 @@ namespace ShardPilot
 
         /// <summary>The era subject's anonymous id; see <see cref="UseEraAttribution"/>.</summary>
         internal string EraAnonymousId { get; set; }
+        internal bool EraIdentityWithheld { get; set; }
 
         /// <summary>
         /// When true, the breadcrumb-ring fallback is suppressed: a
@@ -265,6 +266,10 @@ namespace ShardPilot
 #nullable restore annotations
     internal sealed class ShardPilotCrashRuntimeInfo
     {
+        private static readonly Regex KnownOSVersionPattern = new Regex(
+            @"^(?:Android OS|iOS|iPadOS|Mac OS X|macOS|Windows)\s+(\d+(?:\.\d+){0,2})(?:$|[\s/(,;])",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
         private readonly string _osName;
         private readonly string _osVersion;
         private readonly string _deviceClass;
@@ -276,12 +281,32 @@ namespace ShardPilot
             _deviceClass = deviceClass;
         }
 
-        public static ShardPilotCrashRuntimeInfo CaptureFromUnity()
+        internal static string NormalizeOSName(RuntimePlatform platform, OperatingSystemFamily family)
+        {
+            if (platform == RuntimePlatform.Android) return "android";
+            if (platform == RuntimePlatform.IPhonePlayer) return "ios";
+            return family.ToString().ToLowerInvariant();
+        }
+
+        internal static string NormalizeOSVersion(string raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) return string.Empty;
+            var match = KnownOSVersionPattern.Match(raw.Trim());
+            return match.Success ? match.Groups[1].Value : string.Empty;
+        }
+
+        internal static ShardPilotCrashRuntimeInfo Create(
+            RuntimePlatform platform, OperatingSystemFamily family, string operatingSystem, string deviceClass)
         {
             return new ShardPilotCrashRuntimeInfo(
-                SystemInfo.operatingSystemFamily.ToString().ToLowerInvariant(),
-                SystemInfo.operatingSystem,
-                ShardPilotCrashDevice.DeviceClass());
+                NormalizeOSName(platform, family), NormalizeOSVersion(operatingSystem), deviceClass);
+        }
+
+        public static ShardPilotCrashRuntimeInfo CaptureFromUnity()
+        {
+            return Create(
+                Application.platform, SystemInfo.operatingSystemFamily,
+                SystemInfo.operatingSystem, ShardPilotCrashDevice.DeviceClass());
         }
 
         public ShardPilotCrashEvent Apply(ShardPilotCrashEvent crashEvent)
@@ -307,6 +332,56 @@ namespace ShardPilot
             }
 
             return crashEvent;
+        }
+    }
+
+    internal readonly struct ShardPilotDeviceDetails
+    {
+        public readonly string OSName;
+        public readonly string OSVersion;
+        public readonly string DeviceModel;
+
+        private ShardPilotDeviceDetails(string osName, string osVersion, string deviceModel)
+        {
+            OSName = osName;
+            OSVersion = osVersion;
+            DeviceModel = deviceModel;
+        }
+
+        internal static string NormalizeOSName(RuntimePlatform platform, OperatingSystemFamily family)
+        {
+            if (platform == RuntimePlatform.Android) return "android";
+            if (platform == RuntimePlatform.IPhonePlayer) return "ios";
+            if (platform == RuntimePlatform.WebGLPlayer) return "web";
+            if (platform == RuntimePlatform.WindowsPlayer || platform == RuntimePlatform.WindowsEditor || platform == RuntimePlatform.WindowsServer || platform == RuntimePlatform.WSAPlayerX86 || platform == RuntimePlatform.WSAPlayerX64 || platform == RuntimePlatform.WSAPlayerARM) return "windows";
+            if (platform == RuntimePlatform.OSXPlayer || platform == RuntimePlatform.OSXEditor || platform == RuntimePlatform.OSXServer) return "macos";
+            if (platform == RuntimePlatform.LinuxPlayer || platform == RuntimePlatform.LinuxEditor || platform == RuntimePlatform.LinuxServer || platform == RuntimePlatform.EmbeddedLinuxArm64 || platform == RuntimePlatform.EmbeddedLinuxX64) return "linux";
+            if (family == OperatingSystemFamily.Windows) return "windows";
+            if (family == OperatingSystemFamily.MacOSX) return "macos";
+            return family == OperatingSystemFamily.Linux ? "linux" : string.Empty;
+        }
+
+        internal static string NormalizeDeviceModel(string osName, string rawModel)
+        {
+            if ((osName != "android" && osName != "ios") || string.IsNullOrWhiteSpace(rawModel)) return string.Empty;
+            var trimmed = rawModel.Trim();
+            if (string.Equals(trimmed, "unknown", StringComparison.OrdinalIgnoreCase)) return string.Empty;
+            for (var i = 0; i < trimmed.Length; i++) if (trimmed[i] < 0x20 || trimmed[i] == 0x7F) return string.Empty;
+            return trimmed.Length > 64 ? trimmed.Substring(0, 64).TrimEnd() : trimmed;
+        }
+
+        internal static ShardPilotDeviceDetails Create(RuntimePlatform platform, OperatingSystemFamily family, string operatingSystem, string deviceModel)
+        {
+            var osName = NormalizeOSName(platform, family);
+            var osVersion = (osName == "android" || osName == "ios" || osName == "windows" || osName == "macos")
+                ? ShardPilotCrashRuntimeInfo.NormalizeOSVersion(operatingSystem) : string.Empty;
+            return new ShardPilotDeviceDetails(osName, osVersion, NormalizeDeviceModel(osName, deviceModel));
+        }
+
+        public static ShardPilotDeviceDetails CaptureFromUnity()
+        {
+            try { return Create(Application.platform, SystemInfo.operatingSystemFamily, SystemInfo.operatingSystem, SystemInfo.deviceModel); }
+            catch { return default(ShardPilotDeviceDetails); }
         }
     }
 
@@ -592,6 +667,7 @@ namespace ShardPilot
                 RawText = ev.RawText,
                 UseEraAttribution = ev.UseEraAttribution,
                 EraAnonymousId = ev.EraAnonymousId,
+                EraIdentityWithheld = ev.EraIdentityWithheld,
                 OmitBreadcrumbs = ev.OmitBreadcrumbs
             };
         }
