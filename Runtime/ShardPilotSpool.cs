@@ -2293,12 +2293,6 @@ namespace ShardPilot
                             " suppressed undeliverable event(s) at load");
                     }
                 }
-
-                if (_entries.Count > 0)
-                {
-                    Log("shardpilot spool: loaded " + _entries.Count.ToString(CultureInfo.InvariantCulture) +
-                        " undelivered event(s) for re-send");
-                }
             }
         }
 

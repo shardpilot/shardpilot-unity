@@ -2,6 +2,8 @@
 
 Send analytics events, crash reports, and Remote Config requests from Unity games to ShardPilot with zero third-party runtime dependencies. The SDK starts closed to analytics until the player chooses, manages sessions, and saves eligible events for retry after a restart.
 
+**With an AI coding tool:** give Claude Code, Cursor or another one this link, and it does all of the below: [`.claude/skills/connect-a-game/SKILL.md`](.claude/skills/connect-a-game/SKILL.md).
+
 ## Installation
 
 Requires Unity `2022.3` or later. Add the package to your project's Packages/manifest.json:
@@ -9,14 +11,14 @@ Requires Unity `2022.3` or later. Add the package to your project's Packages/man
 ```json
 {
   "dependencies": {
-    "com.shardpilot.unity": "https://github.com/shardpilot/shardpilot-unity.git#v0.27.5-alpha"
+    "com.shardpilot.unity": "https://github.com/shardpilot/shardpilot-unity.git#v0.27.6-alpha"
   }
 }
 ```
 
 ## Send your first event
 
-Choose a test app and environment. Copy the publishable SDK key and the workspace, app, and environment keys from the setup wizard, replace the four placeholders below, and attach the component to a GameObject in your startup scene. Set `IngestUrl` only if your wizard gives a host other than `https://ingest.shardpilot.com`.
+Copy the workspace and app keys and one publishable SDK key for each environment from the setup wizard, replace the placeholders below, and attach the component to a GameObject in your startup scene. Set `IngestUrl` only if your wizard gives a host other than `https://ingest.shardpilot.com`.
 
 The block below is a verbatim copy of `Samples~/BasicTelemetry/ShardPilotQuickstart.cs`:
 
@@ -39,10 +41,17 @@ public sealed class ShardPilotQuickstart : MonoBehaviour
     {
         ShardPilotSdk.Initialize(new ShardPilotConfig
         {
-            PublishableKey = "sp_replace_me",
             WorkspaceKey = "workspace_example",
             AppKey = "app_example",
+#if UNITY_EDITOR || DEVELOPMENT_BUILD
+            // Your tests.
             EnvironmentKey = "develop",
+            PublishableKey = "sp_replace_me",
+#else
+            // The builds that players get.
+            EnvironmentKey = "production",
+            PublishableKey = "sp_replace_me",
+#endif
             AppVersion = Application.version
         });
 
@@ -89,13 +98,24 @@ public sealed class ShardPilotQuickstart : MonoBehaviour
 }
 ```
 
-For a quick local check in the Unity Editor or a development build, change `AnswerWhileTesting` to `true` and press Play. The SDK remembers that choice, so use a test installation and restore `null` afterward. Release builds ignore the test toggle. In your game, connect your consent dialog's allow and decline buttons to `OnAnalyticsConsentChanged(bool granted)`.
+For a quick local check in the Unity Editor or a development build, change `AnswerWhileTesting` to `true` and press Play. The SDK remembers that choice, and a remembered choice hides your question: use a test installation, with a product name of its own, and restore `null` afterward. Release builds ignore the test toggle. In your game, connect your consent dialog's allow and decline buttons to `OnAnalyticsConsentChanged(bool granted)`.
 
-Only an accepted grant starts a session. The SDK emits `app.session_started` and sends the first admitted event without waiting for the regular flush interval. In some places a game may start without asking the player's age: see [Start without the age question](Documentation~/sdk-reference.md#start-without-the-age-question).
+Only an accepted grant starts a session. **`SessionStart()` is yours to call**, at every start that finds a yes and after a new one, as the component does. It sends `app.session_started`; without it a player who only opens the game is not counted. A second call begins a second visit. The first admitted event goes out without waiting for the regular flush interval. In some places a game may start without asking the player's age: see [Start without the age question](Documentation~/sdk-reference.md#start-without-the-age-question).
 
 ## See the event
 
 Open **Settings → Events → DebugView** in the same app and environment and look for `app.session_started`. Keep Play mode running briefly so the consent receipt and first batch finish sending.
+
+## Report crashes
+
+Add the crash address and its own key to the configuration:
+
+```csharp
+CrashUrl = "https://crash.example.com",
+CrashKey = "sp_replace_me",
+```
+
+Uncaught exceptions are reported from then on. They do not wait for the answer about analytics; without a yes they carry no player ID. To send them only after a yes, call `ShardPilotSdk.SetCrashReportingEnabled(ShardPilotSdk.ConsentState == ShardPilotConsentState.Granted)` right after `Initialize` and after every answer. See [crash capture](Documentation~/sdk-reference.md#crash-capture).
 
 ## If nothing arrives
 
@@ -108,5 +128,5 @@ Open **Settings → Events → DebugView** in the same app and environment and l
 
 - [Full SDK reference](Documentation~/sdk-reference.md) — configuration, wire contract, consent, core helpers (`ScreenView`, `FeatureUsed`, `StartTutorial`), optional `ShardPilot.Unity.Gameplay` assembly, offline spools, crash capture, Remote Config, Promotions, and compatibility
 - [iOS privacy manifest](Documentation~/ios-privacy.md) · [Pause delivery](Documentation~/pause-delivery.md) · [Android exit history](Documentation~/android-exit-history.md) · [Play install attribution](Documentation~/play-install-attribution.md) · [Apple attribution](Documentation~/apple-attribution.md)
-- [Connect a game with an AI coding tool](.claude/skills/connect-a-game/SKILL.md) · [AI-assisted integration skill](.claude/skills/shardpilot-unity-integration/SKILL.md)
+- [AI-assisted integration skill](.claude/skills/shardpilot-unity-integration/SKILL.md)
 - [Release notes](CHANGELOG.md) · [Security](SECURITY.md) · [License](LICENSE)

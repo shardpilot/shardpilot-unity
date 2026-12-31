@@ -16,10 +16,17 @@ public sealed class ShardPilotQuickstart : MonoBehaviour
     {
         ShardPilotSdk.Initialize(new ShardPilotConfig
         {
-            PublishableKey = "sp_replace_me",
             WorkspaceKey = "workspace_example",
             AppKey = "app_example",
+#if UNITY_EDITOR || DEVELOPMENT_BUILD
+            // Your tests.
             EnvironmentKey = "develop",
+            PublishableKey = "sp_replace_me",
+#else
+            // The builds that players get.
+            EnvironmentKey = "production",
+            PublishableKey = "sp_replace_me",
+#endif
             AppVersion = Application.version
         });
 

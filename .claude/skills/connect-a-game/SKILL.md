@@ -1,33 +1,44 @@
 ---
 name: connect-a-game
-description: Connect a Unity game to ShardPilot and check that it is right. Use it when a game gets analytics, before you send or name an event, and before a release.
+description: Connect a Unity game to ShardPilot and check that it is right. Use it when a game gets analytics or a new event, and before a release.
 ---
 
 # Connect a game to ShardPilot: Unity
 
-You are done when the check in step 6 leaves nothing to do.
+You are done when step 6 leaves nothing.
 
-## 1. Look at the game first
+## 1. Look at the game, then ask once
 
-Write down what it has: levels, matches or runs; a tutorial; screens; features such as a daily
-bonus; coins, energy or lives; ads; purchases; accounts. For each, find where it begins, ends or
-changes. Search for calls that send events already.
+Find levels, matches or runs, the tutorial, screens, features, coins, energy or lives, ads,
+purchases and accounts: where each begins, ends or changes. Find what sends events already.
 
-Ask the person only what the code cannot tell: the SDK's addresses and keys, an analytics read key
-for step 6, and whether the game has a server.
+Then ask in **one** message:
+
+- **Consent.** The game's question stays as it is: words, moment, default. If it has none, propose
+  one with its words: before the first event, two equal answers, none chosen, changeable later. Build it when they
+  agree.
+- **Children.** Is the game made for them? Does it ask for an age?
+- **Crash reports** go out from the first start, also after a no, then without a player ID. Right,
+  or only after a yes?
+- Whether the game has a server.
+
+- **The check.** They add the MCP server `https://app.shardpilot.com/api/analytics/v1/mcp` and sign in. A running
+  session may not see its tools.
+- Missing addresses and keys.
 
 ## 2. Start the SDK
 
-Follow the README of the SDK (https://github.com/shardpilot/shardpilot-unity). Send your tests to the Development environment.
+Follow the README of the SDK (https://github.com/shardpilot/shardpilot-unity).
 
-Crash reports start with `CrashUrl` and `CrashKey`. If the game asks for an age, start the SDK after it, and leave both out for a child or an unknown age. For a test report let an exception go uncaught.
-
-**Leave consent and age alone.** The game's question, its words, moment and default stay as they
-are. If it asks nothing, stop and tell the person: never write a yes yourself. If the game keeps the answer, begin every start with it and its notice: `ShardPilotSdk.InitializeWithConsent`, not `Initialize`, or events can leave first. `ShardPilotSdk.SetConsent` is for later answers. No event leaves before it, by design.
+- **Keys.** Test keys in the editor and in development builds, the players' in all others:
+  `#if UNITY_EDITOR || DEVELOPMENT_BUILD`.
+- **Consent.** Pass each answer on once with `ShardPilotSdk.SetConsent`: the SDK keeps it. If the game keeps it too, begin every start with it: `ShardPilotSdk.InitializeWithConsent`, or events can leave first. Before a yes nothing leaves but the record of a no. Never ship a yes in the code.
+- **The visit.** Call `ShardPilotSdk.SessionStart()` at every start that finds a yes, and after a new yes. No SDK does it
+  alone, and a second call begins a second visit.
+- **Crash reports.** `CrashUrl` and `CrashKey` start them. To wait for a yes: `ShardPilotSdk.SetCrashReportingEnabled(false)` until then. None from a game for children. If
+  it asks for an age, start the SDK after it: no reports for a child or an unknown age.
 
 ## 3. Send what every game sends
-
-For these things use these calls:
 
 ```csharp
 // Progressions
@@ -71,55 +82,53 @@ ShardPilotSdk.TrackAdImpressionRevenue(new ShardPilotAdImpressionRevenueArgs
 ShardPilotSdk.Track("boss_met", new Dictionary<string, object> { { "boss", "dragon" } });
 ```
 
-- A progression is a level, a match, a run, a quest: from about ten seconds on. A spin or a hit is
-  none.
+- A progression is a level, a match, a run, a quest, not a spin or a hit. Back at its start is a new
+  one.
 - Its first word is the type: `a` to `z` and `_`, no digit. The second is its name in the game's
-  content, the same in every language.
-- Finish it on every way out: won, lost, left. "Ended" is for a run that nobody can win. A game
-  that closes inside one sends no end.
-- Keep the object while it runs. The SDK measures the time.
-- Send a step of the tutorial when the player has done it.
-- Either the game or its server reports a type, never both.
-- Only a server sends a purchase. Without one, leave it out and tell the person to connect the
-  store.
-- Call each one once, where the thing happens, never in an update loop.
+  content, never translated.
+- Finish it on every way out: won, lost, left. "Ended" is for a run that nobody can win. When
+  the game closes inside one, send nothing.
+- Keep the object: the SDK measures the time.
+- Every game has screens: the title, the game, the result.
+- Send a tutorial step when the player has done it.
+- With a server: each type from one side only, and purchases from the server. Without one the person
+  connects the store.
+- Call each where it happens, not in every frame. Earned and spent sums go out once a minute.
 
-**Never send one of these things under a name of your own**, such as `level_started` or
-`coins_spent`. Replace one that you find.
+**Never send one of these under your own name** (`level_started`): replace it.
 
 ## 4. Add the game's own events
 
-Only for a question that the calls above do not answer. Say what happened in small letters:
-`boss_met`. What varies is a property: `boss_met` with `boss`, never `boss_dragon_met`.
-
-Tell the person each new name and its use: it waits in the Console under **Events → New**.
+Only what step 3 misses, in small letters. What varies is a property: `boss_met` with `boss`, never
+`boss_dragon_met`. A new name waits in the Console under **Events → New**.
 
 ## 5. Keep out of every event
 
 Names, e-mail addresses, phone numbers, messages and any typed text, the exact place, passwords,
 keys and tokens. No property begins with `sp_`. A server token never goes into the game.
 
-## 6. Check it
+## 6. Try it and check it
 
-Run a development build and answer the question with yes. Do everything once: win a level, lose one, leave one, finish the tutorial, open the screens, earn and spend, watch an ad, cause the test report of step 2. Log what each call returns: the check sees names, not results. Close the game normally and start it again for half a minute: what was left goes out then.
+Run a development build. Press yes there yourself, by its button or a test driver that never ships. Do everything once: win, lose and leave a level, finish the tutorial, open the screens,
+earn and spend, watch an ad, leave one exception uncaught. A call that returns true is only queued: `await ShardPilotSdk.FlushAsync()`, then `ShardPilotSdk.LastRejections()`, says what
+the server took. Close the game normally and start it again for half a minute for the rest.
 
-Now ask, and name in `none` what the game does not have (`progressions`, `tutorial`, `features`,
-`resources`, `ads`, `purchases`, `accounts`):
+Then check, and name in `none` what the game does not have (`progressions`, `tutorial`,
+`features`, `resources`, `ads`, `purchases`, `accounts`):
 
-- Command line, with an analytics read key in `SHARDPILOT_ANALYTICS_KEY`:
-  `shardpilot check --workspace <key> --app <key> --environment <key> --none purchases,accounts`
-- ShardPilot MCP server: the tool `get_game_standard`.
-- Neither: the person reads you the list under **Settings → SDK**.
+`is_it_connected({"game":"tiles","environment":"develop","none":"purchases,accounts"})`
 
-It says:
+`tiles` is your app key. Without the tool the person calls it for you, or reads you **Settings →
+SDK**. Repeat until nothing is left. Refused: repair the field, keep the name. No end or start: one way through the game does
+not call it.
 
-- **missing**: name it in `none`, or find out why: the call is not reached, returns a refusal, or the
-  log of the SDK names one.
-- **refused because of a field**: repair the field and keep the name of the event.
-- **an end, a start or a step has not arrived**: one way through the game does not call it.
-- **looks like this**: if it is the same thing, replace your own name with the call of step 3.
+## 7. Describe it
 
-## 7. Say what you did
+For ShardPilot's own AI; keep what is right.
 
-Name what arrives, what the game does not have, your own events and why, and what you did not
-test: a release build, a real ad, a phone. Claim only what you have seen arrive.
+`describe_game({"game":"tiles","says":"Match tiles. A move is one swap."})`
+`describe_events({"game":"tiles","events":[{"event":"boss_met","says":"The player meets a boss."}]})`
+
+## 8. Say what you did
+
+What arrives, what is missing and why, what you did not test: a release build, a phone.

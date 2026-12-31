@@ -1,10 +1,14 @@
 # Changelog
 
-## [0.27.5-alpha]
+## [0.27.6-alpha]
 
-### Fixed
+### Changed
 
-- Crash reports without an analytics grant explain the omission of identity.
-  Android exit reports use only the previous launch's recorded decision.
-  The minimal exit summary remains free of player IDs.
-- The OS field excludes firmware build details.
+- The quick start and its sample keep the key of your tests and the key of
+  your players' builds apart, and say that the game itself calls
+  `SessionStart()`.
+- The README shows how crash reports start and how to send them only after
+  a yes.
+- The page for AI coding tools asks everything it needs in one message.
+- A start that finds events of the last one to send again, the usual case,
+  no longer prints a warning.

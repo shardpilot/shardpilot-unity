@@ -50,16 +50,16 @@ Add the package as a UPM git dependency in your project's Packages/manifest.json
 ```json
 {
   "dependencies": {
-    "com.shardpilot.unity": "https://github.com/shardpilot/shardpilot-unity.git#v0.27.5-alpha"
+    "com.shardpilot.unity": "https://github.com/shardpilot/shardpilot-unity.git#v0.27.6-alpha"
   }
 }
 ```
 
-The snippet targets `v0.27.5-alpha`. Requires Unity `2022.3` or later.
+The snippet targets `v0.27.6-alpha`. Requires Unity `2022.3` or later.
 
 ## Quick start
 
-This quickstart uses the `0.27.5-alpha` scope API: `WorkspaceKey`,
+This quickstart uses the `0.27.6-alpha` scope API: `WorkspaceKey`,
 `AppKey` and `EnvironmentKey`. The earlier `v0.11.0-alpha` tag uses `*Id`
 settings; current source has no aliases for those retired property names.
 
@@ -1081,7 +1081,7 @@ In current source, a positive `Retry-After` on `429` or `5xx` also opens an in-m
 ## Experiments (dark by default)
 
 **Explicit application availability:** this flow was introduced in `0.11.0-alpha`;
-the examples below use the `0.27.5-alpha` scope API. Install its tag after
+the examples below use the `0.27.6-alpha` scope API. Install its tag after
 publication, or use UPM's local-package flow for the candidate. Before enabling it
 against a deployment, the owner must verify the assignment and application
 routes, publishable-key permission, and sealed-fact ingest support.
