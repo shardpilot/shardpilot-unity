@@ -119,7 +119,7 @@ namespace ShardPilot
 
         internal bool IsCurrentLineup(ShardPilotPromotionCard card, bool offline) =>
             card?.Tag != null && _counters.Scope == _lineup.CounterScope &&
-            _lineup.Cached(card.Store, offline)?.ETag == card.Tag;
+            _lineup.KeepShelfOpen(card.Store, card.Tag, offline);
 
         internal bool CanPlay(ShardPilotPromotionCard card, ShardPilotPromotionContext context)
         {

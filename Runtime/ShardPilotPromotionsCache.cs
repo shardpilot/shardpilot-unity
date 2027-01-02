@@ -23,11 +23,12 @@ namespace ShardPilot
             (Result, FetchedAt, Document) = (result, fetchedAt, document);
         }
 
-        internal bool Usable(DateTimeOffset now, bool offline)
+        internal bool Usable(DateTimeOffset now, bool offline, bool openShelf = false)
         {
             if (now < FetchedAt) return false;
             var key = offline ? "offline_limit_seconds" : "max_age_seconds";
-            if (now - FetchedAt >= TimeSpan.FromSeconds((long)Document[key])) return false;
+            var grace = openShelf && !offline ? 60 : 0;
+            if (now - FetchedAt >= TimeSpan.FromSeconds((long)Document[key] + grace)) return false;
             return offline || Document["resume_at"] == null || ShardPilotServerClock.At(now.UtcDateTime) < DateTimeOffset.Parse(
                 (string)Document["resume_at"], CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal);
         }

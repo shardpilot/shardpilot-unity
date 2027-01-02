@@ -189,7 +189,7 @@ namespace ShardPilot
         private readonly object _gate = new object();
         private (string Origin, string Workspace, string App, string Environment, string Store, string Bearer) _scope;
         private string _scopeKey;
-        private ShardPilotPromotionsSnapshot _current;
+        private ShardPilotPromotionsSnapshot _current, _shelfRefresh;
         private long _generation, _sequence, _settled;
 
         internal ShardPilotPromotionsLineup(ShardPilotConfig config, IShardPilotPromotionsLineupSender sender,
@@ -208,6 +208,7 @@ namespace ShardPilot
         {
             if (_scopeKey != null) _cache.Clear();
             _generation++;
+            _shelfRefresh = null;
             _scope = default;
             _scopeKey = null;
             _current = null;
@@ -229,7 +230,24 @@ namespace ShardPilot
         internal string CounterScope => ShardPilotPromotionsCache.ScopeKey(_config.AppUrl?.TrimEnd('/'),
             _config.WorkspaceKey, _config.AppKey, _config.EnvironmentKey);
 
-        internal ShardPilotPromotionsSnapshot CachedSnapshot(string store, bool offline)
+        internal bool KeepShelfOpen(string store, string tag, bool offline)
+        {
+            var snapshot = CachedSnapshot(store, offline, openShelf: true);
+            if (snapshot == null || snapshot.Result.ETag != tag) return false;
+            if (offline || snapshot.Usable(_clock(), false)) return true;
+
+            // OnGUI runs several times per frame. Ask once per accepted snapshot,
+            // including when the next response renews the same ETag.
+            lock (_gate)
+            {
+                if (ReferenceEquals(snapshot, _shelfRefresh)) return true;
+                _shelfRefresh = snapshot;
+            }
+            Fetch(store, _config.AppVersion, null, null, preferFreshCache: true);
+            return CachedSnapshot(store, false, openShelf: true)?.Result.ETag == tag;
+        }
+
+        internal ShardPilotPromotionsSnapshot CachedSnapshot(string store, bool offline, bool openShelf = false)
         {
             if (_callbackHost == null || !_callbackHost.IsLive || !_hostCurrent()) return null;
             var scope = Scope(store);
@@ -242,7 +260,7 @@ namespace ShardPilot
                     return null;
                 }
                 SelectScope(scope);
-                return _current?.Usable(_clock(), offline) == true ? _current : null;
+                return _current?.Usable(_clock(), offline, openShelf) == true ? _current : null;
             }
         }
 
@@ -314,6 +332,7 @@ namespace ShardPilot
                         else if (outcome.Body != null || response?.StatusCode == 401 || response?.StatusCode == 404)
                         {
                             _settled = sequence;
+                            _shelfRefresh = null;
                             if (outcome.Body == null)
                             {
                                 _settled = _sequence;

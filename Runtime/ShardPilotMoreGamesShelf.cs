@@ -113,7 +113,7 @@ namespace ShardPilot
         private Texture2D[] _icons;
         private bool[] _invalid;
         private Vector2 _scroll;
-        private GUIStyle _wrappedLabel;
+        private GUIStyle _wrappedLabel, _playLabel;
 
         internal static bool Present(ShardPilotPromotionsRuntime runtime, ShardPilotPromotion[] cards, ShardPilotPromotionOptions options)
         {
@@ -194,7 +194,19 @@ namespace ShardPilot
             GUI.Label(new Rect(80, top + 9, width - 164, 24), promotion.Title);
             GUI.Label(new Rect(80, top + 35, width - 164, 49), promotion.Line, _wrappedLabel);
             var play = _runtime.HasDemo(promotion, _options);
-            if (play && GUI.Button(new Rect(width - 70, top + 9, 62, 30), "Play")) _runtime.OpenDemo(promotion, _options);
+            if (play)
+            {
+                var primary = new Rect(width - 70, top + 9, 62, 30);
+                GUI.DrawTexture(primary, Texture2D.whiteTexture, ScaleMode.StretchToFill, true, 0, new Color(0.08f, 0.38f, 0.8f), 0, 4);
+                if (_playLabel == null)
+                {
+                    _playLabel = new GUIStyle(GUIStyle.none) { alignment = TextAnchor.MiddleCenter, fontStyle = FontStyle.Bold };
+                    _playLabel.normal.textColor = Color.white;
+                }
+                if (GUI.Button(primary, "Play", _playLabel) ||
+                    GUI.Button(new Rect(0, top, width - 76, 86), GUIContent.none, GUIStyle.none))
+                    _runtime.OpenDemo(promotion, _options);
+            }
             if (GUI.Button(new Rect(width - 70, top + (play ? 47 : 27), 62, 30), "Open")) _state.Click(index);
         }
 
