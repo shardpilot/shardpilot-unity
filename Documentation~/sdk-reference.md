@@ -50,16 +50,16 @@ Add the package as a UPM git dependency in your project's Packages/manifest.json
 ```json
 {
   "dependencies": {
-    "com.shardpilot.unity": "https://github.com/shardpilot/shardpilot-unity.git#v0.28.1-alpha"
+    "com.shardpilot.unity": "https://github.com/shardpilot/shardpilot-unity.git#v0.29.0-alpha"
   }
 }
 ```
 
-The snippet targets `v0.28.1-alpha`. Requires Unity `2022.3` or later.
+The snippet targets `v0.29.0-alpha`. Requires Unity `2022.3` or later.
 
 ## Quick start
 
-This quickstart uses the `0.28.1-alpha` scope API: `WorkspaceKey`,
+This quickstart uses the `0.29.0-alpha` scope API: `WorkspaceKey`,
 `AppKey` and `EnvironmentKey`. The earlier `v0.11.0-alpha` tag uses `*Id`
 settings; current source has no aliases for those retired property names.
 
@@ -348,7 +348,8 @@ ShardPilotSdk.Initialize(new ShardPilotConfig {
     TokenProvider = async ct => new ShardPilotTokenResult(
         await myBackend.MintShardPilotTokenAsync(ct),
         DateTimeOffset.UtcNow.AddMinutes(15)), // ExpiresAt enables proactive refresh
-    WorkspaceKey = "workspace_example", AppKey = "app_example", EnvironmentKey = "develop",
+    // Use the environment key shown in the setup wizard.
+    WorkspaceKey = "workspace_example", AppKey = "app_example", EnvironmentKey = "development",
 });
 ```
 
@@ -1081,7 +1082,7 @@ In current source, a positive `Retry-After` on `429` or `5xx` also opens an in-m
 ## Experiments (dark by default)
 
 **Explicit application availability:** this flow was introduced in `0.11.0-alpha`;
-the examples below use the `0.28.1-alpha` scope API. Install its tag after
+the examples below use the `0.29.0-alpha` scope API. Install its tag after
 publication, or use UPM's local-package flow for the candidate. Before enabling it
 against a deployment, the owner must verify the assignment and application
 routes, publishable-key permission, and sealed-fact ingest support.
@@ -1279,11 +1280,15 @@ if (ShardPilotSdk.IsPromotionReady("google_play", "more_games", options))
 
 Set `PresentationAllowed` from the host's current decision. The shelf displays verified local icons. For an eligible demo, tapping the card or **Play** launches the demo. **Open** opens the store listing. The open online shelf requests a refresh at five minutes. Only the displayed shelf gets up to one extra minute to wait for a valid answer. An unchanged answer renews it. Delivery stopping or replacement of the lineup closes it immediately. Individual cards disappear at their scheduled end. `GetPromotionLineup` supplies cards for a custom presenter. Report a card when it becomes visible, then use `OpenPromotionStore` for an SDK-managed store action or `ReportPromotionClicked` for a host-managed action. Report dismissal with `ReportPromotionClosed`.
 
+For Android shelf cards, the host's current [Play attribution choice](play-install-attribution.md) controls install attribution. With a current grant and a card code, **Open** uses the card's link at `https://shpl.app/l/` and its demo receives the same code in the URL fragment. The store opens only on a store press. Without either, after withdrawal or in a child context the store action uses the direct listing. Reassert the choice on each launch. Analytics and counter consent never substitute for it.
+
 For a card with a demo, show **Play** while `ShardPilotSdk.HasPromotionDemo(card, options)` returns true. After reporting the visible card, call `ShardPilotSdk.OpenPromotionDemo(card, options)` on a Play press. Supply the current options to both calls. Play requires an eligible card and a lineup confirmed within the last five minutes. It is unavailable for children. Opening a demo leaves the shelf open and does not report a store click.
 
 Passing a child context to either demo method clears saved promotion counters and the previous counter grant. If the system browser bridge is unavailable, `OpenPromotionDemo` returns false and the shelf stays open.
 
-On iOS the SDK pauses the player while Safari presents the demo. On Android it requests a Custom Tab, with a browser fallback. If your Android build uses code shrinking, keep the bridge with `-keep class com.shardpilot.unity.ShardPilotDemo { public *; }`. On other platforms the SDK uses the system URL handler.
+On iOS the SDK pauses the player and presents an eligible demo in a full-screen system web view. Its close button stays above the page while loading and during network failures. If the first page fails or takes 20 seconds, tap the retry arrow. The view accepts only this demo and its resources on `play.shpl.app`. A tap on the game's store link opens the corresponding App Store listing outside the view. If the web view cannot start, the system Safari sheet is the fallback.
+
+On Android 7 and later, an internal full-screen activity pauses the host and displays an eligible demo with a native close control. Back also closes it. Only the selected store destination opens outside the web view. The SDK uses a Custom Tab or the system browser on earlier versions or when the renderer is unavailable. The Android build hook adds the non-exported activity to the Unity library manifest. If your Android build uses code shrinking, keep the bridge with `-keep class com.shardpilot.unity.ShardPilotDemo { public *; }`. On other platforms the SDK uses the system URL handler.
 
 Lineups ignore unrecognized fields, including nested fields. Known values still have to match their types and limits. Lineups revalidate at 300 seconds or sooner at the end of a holdout. Offline use respects the lineup's limit. Authorization and scope refusals discard the cached lineup. A response that mixes Campaign shares leaves the last valid lineup in use. The lineup and verified creatives fit within 30 MB on disk.
 

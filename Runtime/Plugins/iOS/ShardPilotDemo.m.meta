@@ -27,7 +27,7 @@ PluginImporter:
     second:
       enabled: 1
       settings:
-        FrameworkDependencies: SafariServices
+        FrameworkDependencies: SafariServices;WebKit
   userData:
   assetBundleName:
   assetBundleVariant:

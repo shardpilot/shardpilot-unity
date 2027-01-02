@@ -11,7 +11,8 @@ public sealed class ShardPilotPauseDelivery : MonoBehaviour
     [SerializeField] private string publishableKey = "sp_local_placeholder";
     [SerializeField] private string workspaceKey = "workspace_example";
     [SerializeField] private string appKey = "pause-delivery";
-    [SerializeField] private string environmentKey = "develop";
+    // Use the environment key shown in the setup wizard.
+    [SerializeField] private string environmentKey = "development";
 
     private enum Trial { Home20, Swipe20, Swipe5 }
     [SerializeField] private Trial trial = Trial.Home20;

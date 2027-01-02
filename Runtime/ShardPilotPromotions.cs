@@ -128,11 +128,17 @@ namespace ShardPilot
             return Selection.CanPlay(card, options.Capture());
         }
 
+        private string LinkForTap(ShardPilotPromotionCard card, ShardPilotPromotionOptions options) =>
+            options != null && !options.Child && card.LinkCode != null && _host.PlayAttributionAllowed ? card.LinkCode : null;
+
         internal bool OpenDemo(ShardPilotPromotion promotion, ShardPilotPromotionOptions options, Func<string, bool> open = null)
         {
             if (!HasDemo(promotion, options) || !promotion.Shown) return false;
             // A mobile build can be missing the bridge. Never retry a launch that may already have started.
-            try { return (open ?? PresentDemo)(promotion.Card.Demo); }
+            var card = promotion.Card;
+            var code = LinkForTap(card, options);
+            var target = code == null ? card.Store + ":" + card.StoreId : "link:" + code;
+            try { return (open ?? PresentDemo)(card.Demo + "#" + target); }
             catch (Exception) { return false; }
         }
 
@@ -159,7 +165,8 @@ namespace ShardPilot
         {
             var address = StoreAddress(promotion?.Card.Store, promotion?.Card.StoreId);
             if (address == null || !Record(promotion, options, ShardPilotPromotionAction.Clicked, requireCurrentClick: true)) return false;
-            (open ?? Application.OpenURL)(address);
+            var code = LinkForTap(promotion.Card, options);
+            (open ?? Application.OpenURL)(code == null ? address : "https://shpl.app/l/" + code);
             return true;
         }
 

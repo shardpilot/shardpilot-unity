@@ -82,9 +82,14 @@ namespace ShardPilot
 
     public sealed partial class ShardPilotClient
     {
+        // The host reasserts this purpose each launch. The referrer job can finish before a tap.
+        private Func<bool> _playChoice;
+        internal bool PlayAttributionAllowed => _playChoice?.Invoke() == true;
+
         internal ShardPilotResult BeginPlayAttribution(bool granted, string choiceId, string policyVersion, string evidenceRef,
             Func<bool> installed, Func<IPlayReferrerConnection> connect, out ShardPilotAttributionQueue work)
         {
+            _playChoice = null;
             return BeginAttribution(granted, choiceId, policyVersion, evidenceRef, installed, connect, null, out work);
         }
 
@@ -127,6 +132,7 @@ namespace ShardPilot
             if (!queue.Begin((granted ? "grant:" : "deny:") + choiceId, granted ? policyVersion : null, granted ? evidenceRef : null,
                 ShardPilotAnalyticsClock.UnixMs(ShardPilotWaitClock.UtcNow), ShardPilotAnalyticsClock.UnixMs(_utcNow())))
                 return new ShardPilotResult(false, apple == null ? "play_storage_unavailable" : "apple_storage_unavailable", true);
+            if (apple == null && granted) _playChoice = current;
             work = queue;
             return ShardPilotResult.Ok;
         }

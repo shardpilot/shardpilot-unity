@@ -112,12 +112,13 @@ Run a development build. Press yes there yourself, by its button or a test drive
 earn and spend, watch an ad, leave one exception uncaught. A call that returns true is only queued: `await ShardPilotSdk.FlushAsync()`, then `ShardPilotSdk.LastRejections()`, says what
 the server took. Close the game normally and start it again for half a minute for the rest.
 
-Then check, and name in `none` what the game does not have (`progressions`, `tutorial`,
+In `none`, list what the game lacks (`progressions`, `tutorial`,
 `features`, `resources`, `ads`, `purchases`, `accounts`):
 
-`is_it_connected({"game":"tiles","environment":"develop","none":"purchases,accounts"})`
+`is_it_connected({"game":"tiles","environment":"development","none":"purchases,accounts"})`
 
-`tiles` is your app key. Without the tool the person calls it, or reads you **Settings → SDK**.
+Use the app and environment keys shown in the setup wizard.
+Without the tool, ask for the **Settings → SDK** result.
 Refused: repair the field, keep the name. No end or start: one way through the game does not call it.
 
 ## 7. Describe it

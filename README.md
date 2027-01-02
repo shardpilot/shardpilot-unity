@@ -11,7 +11,7 @@ Requires Unity `2022.3` or later. Add the package to your project's Packages/man
 ```json
 {
   "dependencies": {
-    "com.shardpilot.unity": "https://github.com/shardpilot/shardpilot-unity.git#v0.28.1-alpha"
+    "com.shardpilot.unity": "https://github.com/shardpilot/shardpilot-unity.git#v0.29.0-alpha"
   }
 }
 ```
@@ -19,6 +19,8 @@ Requires Unity `2022.3` or later. Add the package to your project's Packages/man
 ## Send your first event
 
 Copy the workspace and app keys and one publishable SDK key for each environment from the setup wizard, replace the placeholders below, and attach the component to a GameObject in your startup scene. Set `IngestUrl` only if your wizard gives a host other than `https://ingest.shardpilot.com`.
+
+If you initialize the SDK again when a player returns to the menu, the current session ends and the sample starts another.
 
 The block below is a verbatim copy of `Samples~/BasicTelemetry/ShardPilotQuickstart.cs`:
 
@@ -39,13 +41,16 @@ public sealed class ShardPilotQuickstart : MonoBehaviour
 
     private void Awake()
     {
+        // Returning to the menu keeps the current visit.
+        if (ShardPilotSdk.Client != null) return;
+
         ShardPilotSdk.Initialize(new ShardPilotConfig
         {
             WorkspaceKey = "workspace_example",
             AppKey = "app_example",
 #if UNITY_EDITOR || DEVELOPMENT_BUILD
-            // Your tests.
-            EnvironmentKey = "develop",
+            // Use the environment key shown in the setup wizard.
+            EnvironmentKey = "development",
             PublishableKey = "sp_replace_me",
 #else
             // The builds that players get.

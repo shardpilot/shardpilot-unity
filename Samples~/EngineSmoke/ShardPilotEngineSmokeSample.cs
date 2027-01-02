@@ -15,7 +15,8 @@ public sealed class ShardPilotEngineSmokeSample : MonoBehaviour
     [SerializeField] private string crashComponent = "unity-smoke-client";
     [SerializeField] private string workspaceKey = "workspace_example";
     [SerializeField] private string appKey = "unity-smoke-sample";
-    [SerializeField] private string environmentKey = "develop";
+    // Use the environment key shown in the setup wizard.
+    [SerializeField] private string environmentKey = "development";
     [SerializeField] private bool emitCrashOnStart = true;
 
     private IEnumerator Start()

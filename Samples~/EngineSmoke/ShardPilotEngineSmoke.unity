@@ -173,5 +173,5 @@ MonoBehaviour:
   crashComponent: unity-smoke-client
   workspaceKey: workspace_example
   appKey: unity-smoke-sample
-  environmentKey: develop
+  environmentKey: development
   emitCrashOnStart: 1

@@ -170,5 +170,5 @@ MonoBehaviour:
   publishableKey: sp_local_placeholder
   workspaceKey: workspace_example
   appKey: pause-delivery
-  environmentKey: develop
+  environmentKey: development
   trial: 0

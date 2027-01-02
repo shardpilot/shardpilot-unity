@@ -14,13 +14,16 @@ public sealed class ShardPilotQuickstart : MonoBehaviour
 
     private void Awake()
     {
+        // Returning to the menu keeps the current visit.
+        if (ShardPilotSdk.Client != null) return;
+
         ShardPilotSdk.Initialize(new ShardPilotConfig
         {
             WorkspaceKey = "workspace_example",
             AppKey = "app_example",
 #if UNITY_EDITOR || DEVELOPMENT_BUILD
-            // Your tests.
-            EnvironmentKey = "develop",
+            // Use the environment key shown in the setup wizard.
+            EnvironmentKey = "development",
             PublishableKey = "sp_replace_me",
 #else
             // The builds that players get.

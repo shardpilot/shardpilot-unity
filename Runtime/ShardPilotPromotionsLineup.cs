@@ -71,21 +71,23 @@ namespace ShardPilot
             if (mode == "ready")
                 return Number(map["lineup_version"], 1, 9007199254740991) && Timestamp(map["compiled_at"], true) &&
                     map["resume_at"] == null && Array(map["delivery_bases"], 1, 8, Base, x => (string)x) &&
-                    Array(map["placements"], 0, 20, Placement, x => Field(x, "placement_key"));
+                    Array(map["placements"], 0, 20, p => Placement(p, store), x => Field(x, "placement_key"));
             return Number(map["lineup_version"], 0, 0) && map["compiled_at"] == null &&
                 map["delivery_bases"] is List<object> bases && bases.Count == 0 &&
                 map["placements"] is List<object> placements && placements.Count == 0 &&
                 (mode == "off" ? map["resume_at"] == null : mode == "holdout" && Timestamp(map["resume_at"], true));
         }
-        private static bool Placement(object value) => Shape(value, "placement_key kind caps entries", out var map) &&
+        private static bool Placement(object value, string store) => Shape(value, "placement_key kind caps entries", out var map) &&
             IsKey(map["placement_key"]) && OneOf(map["kind"], "shelf", "native", "interstitial") &&
             Shape(map["caps"], "per_session per_day minimum_gap_minutes skip_first_session", out var caps) &&
             OptionalNumber(caps["per_session"], 1, int.MaxValue) && OptionalNumber(caps["per_day"], 1, int.MaxValue) &&
             Number(caps["minimum_gap_minutes"], 0, 1440) && caps["skip_first_session"] is bool &&
-            Array(map["entries"], 0, 16, Entry, x => Field(x, "promotion_key")) && ((List<object>)map["entries"]).Cast<Dictionary<string, object>>()
+            Array(map["entries"], 0, 16, e => Entry(e, store == "google_play" && (string)map["kind"] == "shelf"), x => Field(x, "promotion_key")) && ((List<object>)map["entries"]).Cast<Dictionary<string, object>>()
                 .Where(entry => (string)entry["tier"] == "campaign").Select(entry => entry["share_percent"]).Distinct().Count() <= 1;
-        private static bool Entry(object value) => Shape(value,
+        private static bool Entry(object value, bool allowLink) => Shape(value,
             "promotion_key promoted_game_key store_id tier share_percent weight window caps countries minimum_age default_language texts variants", out var map) &&
+            (!map.TryGetValue("link", out var link) || allowLink && Shape(link, "code", out var code) &&
+                code["code"] is string token && Regex.IsMatch(token, @"\A[A-Za-z0-9_-]{21}[AQgw]\z")) &&
             (!map.TryGetValue("demo", out var demo) || Shape(demo, "url", out var fields) &&
                 fields["url"] is string url && url.Length <= 128 &&
                 Regex.IsMatch(url, @"\Ahttps://[^/?#@\\\s]+/[23456789abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ]{16}\z") &&

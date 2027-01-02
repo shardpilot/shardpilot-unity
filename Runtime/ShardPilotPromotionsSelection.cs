@@ -13,7 +13,7 @@ namespace ShardPilot
         internal readonly long? Share;
         internal readonly string Tier;
         internal readonly int Weight;
-        internal readonly string Demo;
+        internal readonly string Demo, LinkCode;
         internal readonly long MinimumAge;
         internal readonly int ImageWidth, ImageHeight, ImageBytes;
         private readonly Dictionary<string, object> _window;
@@ -24,9 +24,11 @@ namespace ShardPilot
         {
             (Placement, Kind) = (Text(placement, "placement_key"), Text(placement, "kind"));
             (Promotion, Game, StoreId) = (Text(entry, "promotion_key"), Text(entry, "promoted_game_key"), Text(entry, "store_id"));
+            if (store == "google_play" && Kind == "shelf" && entry.TryGetValue("link", out var link))
+                LinkCode = Text((Dictionary<string, object>)link, "code");
             if (entry.TryGetValue("demo", out var demo) && ShardPilotPromotionsRuntime.StoreAddress(store, StoreId) != null)
             {
-                Demo = Text((Dictionary<string, object>)demo, "url") + "#" + store + ":" + StoreId;
+                Demo = Text((Dictionary<string, object>)demo, "url");
                 MinimumAge = (long)entry["minimum_age"];
             }
             (Version, Title, Line) = (Text(variant, "creative_version_id"), Text(text, "title"), Text(text, "line"));
