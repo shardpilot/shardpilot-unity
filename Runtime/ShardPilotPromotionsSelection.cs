@@ -13,6 +13,8 @@ namespace ShardPilot
         internal readonly long? Share;
         internal readonly string Tier;
         internal readonly int Weight;
+        internal readonly string Demo;
+        internal readonly long MinimumAge;
         internal readonly int ImageWidth, ImageHeight, ImageBytes;
         private readonly Dictionary<string, object> _window;
 
@@ -22,6 +24,11 @@ namespace ShardPilot
         {
             (Placement, Kind) = (Text(placement, "placement_key"), Text(placement, "kind"));
             (Promotion, Game, StoreId) = (Text(entry, "promotion_key"), Text(entry, "promoted_game_key"), Text(entry, "store_id"));
+            if (entry.TryGetValue("demo", out var demo) && ShardPilotPromotionsRuntime.StoreAddress(store, StoreId) != null)
+            {
+                Demo = Text((Dictionary<string, object>)demo, "url") + "#" + store + ":" + StoreId;
+                MinimumAge = (long)entry["minimum_age"];
+            }
             (Version, Title, Line) = (Text(variant, "creative_version_id"), Text(text, "title"), Text(text, "line"));
             (LocalPath, Tag, Store) = (path, tag, store);
             (PlacementCaps, Caps) = ((Dictionary<string, object>)placement["caps"], (Dictionary<string, object>)entry["caps"]);
@@ -113,6 +120,21 @@ namespace ShardPilot
         internal bool IsCurrentLineup(ShardPilotPromotionCard card, bool offline) =>
             card?.Tag != null && _counters.Scope == _lineup.CounterScope &&
             _lineup.Cached(card.Store, offline)?.ETag == card.Tag;
+
+        internal bool CanPlay(ShardPilotPromotionCard card, ShardPilotPromotionContext context)
+        {
+            if (context.Child)
+            {
+                lock (_gate) _counters.ObserveChild(true);
+                return false;
+            }
+            if (card?.Demo == null || !context.PresentationAllowed ||
+                _counters.Scope != _lineup.CounterScope || !card.IsInWindow(context.LocalNow)) return false;
+            // An offline shelf can outlive its demo. A successful revalidation renews the same tag.
+            var fresh = _lineup.CachedSnapshot(card.Store, offline: false);
+            return fresh != null && fresh.Result.ETag == card.Tag &&
+                (context.Age ?? (int)(long)fresh.Document["host_minimum_age"]) >= card.MinimumAge;
+        }
 
         internal bool Record(ShardPilotPromotionCard card, ShardPilotPromotionContext context, bool click)
         {

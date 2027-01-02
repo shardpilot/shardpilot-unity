@@ -60,6 +60,12 @@ namespace ShardPilot
         public static bool ReportPromotionClicked(ShardPilotPromotion promotion, ShardPilotPromotionOptions options) =>
             Client?.Promotions()?.Record(promotion, options, ShardPilotPromotionAction.Clicked) == true;
 
+        public static bool HasPromotionDemo(ShardPilotPromotion promotion, ShardPilotPromotionOptions options) =>
+            Client?.Promotions()?.HasDemo(promotion, options) == true;
+
+        public static bool OpenPromotionDemo(ShardPilotPromotion promotion, ShardPilotPromotionOptions options) =>
+            Client?.Promotions()?.OpenDemo(promotion, options) == true;
+
         public static bool OpenPromotionStore(ShardPilotPromotion promotion, ShardPilotPromotionOptions options) =>
             Client?.Promotions()?.OpenStore(promotion, options) == true;
     }
@@ -113,6 +119,40 @@ namespace ShardPilot
             }
             _host.RecordPromotionEvent(promotion.Card, action, occurredAt, preview: false);
             return true;
+        }
+
+        internal bool HasDemo(ShardPilotPromotion promotion, ShardPilotPromotionOptions options)
+        {
+            if (options == null || !Current()) return false;
+            var card = promotion != null && ReferenceEquals(promotion.Owner, this) && !promotion.Closed ? promotion.Card : null;
+            return Selection.CanPlay(card, options.Capture());
+        }
+
+        internal bool OpenDemo(ShardPilotPromotion promotion, ShardPilotPromotionOptions options, Func<string, bool> open = null)
+        {
+            if (!HasDemo(promotion, options) || !promotion.Shown) return false;
+            // A mobile build can be missing the bridge. Never retry a launch that may already have started.
+            try { return (open ?? PresentDemo)(promotion.Card.Demo); }
+            catch (Exception) { return false; }
+        }
+
+#if UNITY_IOS && !UNITY_EDITOR
+        [System.Runtime.InteropServices.DllImport("__Internal", EntryPoint = "ShardPilotPresentDemo")]
+        private static extern int PresentSafari(string url);
+#endif
+        private static bool PresentDemo(string url)
+        {
+#if UNITY_IOS && !UNITY_EDITOR
+            return PresentSafari(url) != 0;
+#elif UNITY_ANDROID && !UNITY_EDITOR
+            using var player = new AndroidJavaClass("com.unity3d.player.UnityPlayer");
+            using var activity = player.GetStatic<AndroidJavaObject>("currentActivity");
+            using var tabs = new AndroidJavaClass("com.shardpilot.unity.ShardPilotDemo");
+            return tabs.CallStatic<bool>("open", activity, url);
+#else
+            Application.OpenURL(url);
+            return true;
+#endif
         }
 
         internal bool OpenStore(ShardPilotPromotion promotion, ShardPilotPromotionOptions options, Action<string> open = null)

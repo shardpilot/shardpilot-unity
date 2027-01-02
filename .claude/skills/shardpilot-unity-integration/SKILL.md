@@ -54,14 +54,14 @@ Packages/manifest.json:
 ```json
 {
   "dependencies": {
-    "com.shardpilot.unity": "https://github.com/shardpilot/shardpilot-unity.git#v0.27.6-alpha"
+    "com.shardpilot.unity": "https://github.com/shardpilot/shardpilot-unity.git#v0.28.0-alpha"
   }
 }
 ```
 
 - Package name: `com.shardpilot.unity`. Requires Unity `2022.3` or later.
-- The `#v…` URL fragment pins the release tag (`v0.27.6-alpha`). Unmarked API
-  references below describe `0.27.6-alpha`.
+- The `#v…` URL fragment pins the release tag (`v0.28.0-alpha`). Unmarked API
+  references below describe `0.28.0-alpha`.
   Consent-policy preparation is **preview**: every reply returns the local
   strict fallback with `PlanUsed = false`; received policies are not adopted.
 - For local development, add the package folder through Unity Package
@@ -188,7 +188,7 @@ your normal secret-delivery path and keep placeholders in the repo.
 
 ## Initialize
 
-The following examples use the `0.27.6-alpha` scope API:
+The following examples use the `0.28.0-alpha` scope API:
 `WorkspaceKey`, `AppKey`, `EnvironmentKey`. The earlier `v0.11.0-alpha` tag uses
 `*Id` settings; the new source does not retain them as aliases.
 
@@ -916,7 +916,7 @@ integration code:
   band forcing decision; see the consent section for how it gates.
 - **WebGL**: no spools (in-memory only), and the worker runs as a
   frame-ticked coroutine.
-- **Release pin**: this guide targets `v0.27.6-alpha`, including request compression.
+- **Release pin**: this guide targets `v0.28.0-alpha`, including request compression.
 
 ## Mobile pause delivery
 

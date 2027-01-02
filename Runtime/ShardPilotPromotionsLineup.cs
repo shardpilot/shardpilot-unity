@@ -86,6 +86,10 @@ namespace ShardPilot
                 .Where(entry => (string)entry["tier"] == "campaign").Select(entry => entry["share_percent"]).Distinct().Count() <= 1;
         private static bool Entry(object value) => Shape(value,
             "promotion_key promoted_game_key store_id tier share_percent weight window caps countries minimum_age default_language texts variants", out var map) &&
+            (!map.TryGetValue("demo", out var demo) || Shape(demo, "url", out var fields) &&
+                fields["url"] is string url && url.Length <= 128 &&
+                Regex.IsMatch(url, @"\Ahttps://[^/?#@\\\s]+/[23456789abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ]{16}\z") &&
+                Uri.TryCreate(url, UriKind.Absolute, out var uri) && uri.IsWellFormedOriginalString()) &&
             IsKey(map["promotion_key"]) && IsKey(map["promoted_game_key"]) && Text(map["store_id"], 255) &&
             OneOf(map["tier"], "campaign", "normal", "filler") && OptionalNumber(map["share_percent"], 0, 100) &&
             Number(map["weight"], 1, 10) && Window(map["window"]) &&
@@ -145,7 +149,7 @@ namespace ShardPilot
         {
             map = value as Dictionary<string, object>;
             var required = keys.Split(' ');
-            if (map == null || map.Count != required.Length) return false;
+            if (map == null) return false;
             foreach (var key in required) if (!map.ContainsKey(key)) return false;
             return true;
         }

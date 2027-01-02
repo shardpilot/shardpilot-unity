@@ -133,6 +133,8 @@ namespace ShardPilot
 
         private void OnGUI()
         {
+            if (_options.Child && !_openedWith.Child && _runtime.Current())
+                _runtime.Selection.SetPromotionsCountersConsent(false, child: true);
             if (!_runtime.Current() || !_options.PresentationAllowed || _options.Age != _openedWith.Age ||
                 _options.Child != _openedWith.Child || _options.Language != _openedWith.Language ||
                 !_runtime.Selection.IsCurrentLineup(_cards[0].Card, _options.Offline))
@@ -191,7 +193,9 @@ namespace ShardPilot
             if (_wrappedLabel == null) _wrappedLabel = new GUIStyle(GUI.skin.label) { wordWrap = true };
             GUI.Label(new Rect(80, top + 9, width - 164, 24), promotion.Title);
             GUI.Label(new Rect(80, top + 35, width - 164, 49), promotion.Line, _wrappedLabel);
-            if (GUI.Button(new Rect(width - 70, top + 27, 62, 30), "Open")) _state.Click(index);
+            var play = _runtime.HasDemo(promotion, _options);
+            if (play && GUI.Button(new Rect(width - 70, top + 9, 62, 30), "Play")) _runtime.OpenDemo(promotion, _options);
+            if (GUI.Button(new Rect(width - 70, top + (play ? 47 : 27), 62, 30), "Open")) _state.Click(index);
         }
 
         private static Texture2D ReadIcon(ShardPilotPromotionCard card)

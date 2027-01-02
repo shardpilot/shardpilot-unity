@@ -50,16 +50,16 @@ Add the package as a UPM git dependency in your project's Packages/manifest.json
 ```json
 {
   "dependencies": {
-    "com.shardpilot.unity": "https://github.com/shardpilot/shardpilot-unity.git#v0.27.6-alpha"
+    "com.shardpilot.unity": "https://github.com/shardpilot/shardpilot-unity.git#v0.28.0-alpha"
   }
 }
 ```
 
-The snippet targets `v0.27.6-alpha`. Requires Unity `2022.3` or later.
+The snippet targets `v0.28.0-alpha`. Requires Unity `2022.3` or later.
 
 ## Quick start
 
-This quickstart uses the `0.27.6-alpha` scope API: `WorkspaceKey`,
+This quickstart uses the `0.28.0-alpha` scope API: `WorkspaceKey`,
 `AppKey` and `EnvironmentKey`. The earlier `v0.11.0-alpha` tag uses `*Id`
 settings; current source has no aliases for those retired property names.
 
@@ -1081,7 +1081,7 @@ In current source, a positive `Retry-After` on `429` or `5xx` also opens an in-m
 ## Experiments (dark by default)
 
 **Explicit application availability:** this flow was introduced in `0.11.0-alpha`;
-the examples below use the `0.27.6-alpha` scope API. Install its tag after
+the examples below use the `0.28.0-alpha` scope API. Install its tag after
 publication, or use UPM's local-package flow for the candidate. Before enabling it
 against a deployment, the owner must verify the assignment and application
 routes, publishable-key permission, and sealed-fact ingest support.
@@ -1279,7 +1279,13 @@ if (ShardPilotSdk.IsPromotionReady("google_play", "more_games", options))
 
 Set `PresentationAllowed` from the host's current decision. The shelf displays verified local icons and opens the listing for a card the player selects while it remains eligible in the current lineup and presentation policy. An open shelf closes when its lineup expires or delivery stops. Individual cards disappear at their scheduled end. `GetPromotionLineup` supplies cards for a custom presenter. Report a card when it becomes visible, then use `OpenPromotionStore` for an SDK-managed store action or `ReportPromotionClicked` for a host-managed action. Report dismissal with `ReportPromotionClosed`.
 
-Lineups revalidate at 300 seconds or sooner at the end of a holdout. Offline use respects the lineup's limit. Authorization and scope refusals discard the cached lineup. A response that mixes Campaign shares leaves the last valid lineup in use. The lineup and verified creatives fit within 30 MB on disk.
+For a card with a demo, show **Play** while `ShardPilotSdk.HasPromotionDemo(card, options)` returns true. After reporting the visible card, call `ShardPilotSdk.OpenPromotionDemo(card, options)` on a Play press. Supply the current options to both calls. Play requires an eligible card and a lineup confirmed within the last five minutes. It is unavailable for children. Opening a demo leaves the shelf open and does not report a store click.
+
+Passing a child context to either demo method clears saved promotion counters and the previous counter grant. If the system browser bridge is unavailable, `OpenPromotionDemo` returns false and the shelf stays open.
+
+On iOS the SDK pauses the player while Safari presents the demo. On Android it requests a Custom Tab, with a browser fallback. If your Android build uses code shrinking, keep the bridge with `-keep class com.shardpilot.unity.ShardPilotDemo { public *; }`. On other platforms the SDK uses the system URL handler.
+
+Lineups ignore unrecognized fields, including nested fields. Known values still have to match their types and limits. Lineups revalidate at 300 seconds or sooner at the end of a holdout. Offline use respects the lineup's limit. Authorization and scope refusals discard the cached lineup. A response that mixes Campaign shares leaves the last valid lineup in use. The lineup and verified creatives fit within 30 MB on disk.
 
 Use `SetPromotionsCountersConsent` for the host's separate device-counter decision. The shelf counts nothing. For other placements, the SDK keeps counters in memory without a current grant and for children. Granting counter consent mid-session keeps earlier caps in memory through the end of that session. Withdrawing counter consent clears the current scope's saved counters, including interrupted writes. Card events use the existing explicit analytics consent and spool.
 
